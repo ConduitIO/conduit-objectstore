@@ -316,3 +316,47 @@ func TestNew_RefusesMaxBytesAboveStoreBound(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// The typed layout writes one object per schema: a batch holding two versions
+// of a schema produces two objects in the same directory, never one object
+// with the second version's records under the first version's columns.
+func TestWriter_TypedGroupsBySchema(t *testing.T) {
+	res := func(_ string, version int) ([]byte, error) {
+		if version == 1 {
+			return []byte(`{"type":"record","name":"R","fields":[{"name":"id","type":"long"}]}`), nil
+		}
+		return []byte(`{"type":"record","name":"R","fields":[{"name":"id","type":"long"},{"name":"n","type":["null","string"]}]}`), nil
+	}
+	enc, err := format.NewEncoder(format.Parquet, "", "", format.CompressionNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err = enc.WithTyped(format.NewTyped("fam", res, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(i, version int) opencdc.Record {
+		return opencdc.Record{Operation: opencdc.OperationCreate, Position: opencdc.Position(pos(i)),
+			Payload:  opencdc.Change{After: opencdc.StructuredData{"id": int64(i)}},
+			Metadata: opencdc.Metadata{opencdc.MetadataPayloadSchemaSubject: "s", opencdc.MetadataPayloadSchemaVersion: fmt.Sprint(version)}}
+	}
+	f := newFake()
+	w, err := writer.New(writer.Config{Family: "fam", Store: f, Encoder: enc, Namer: keys.NewNamerWithID("p", "0123456789abcdef", fixedClock), Now: fixedClock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := w.Write(context.Background(), []opencdc.Record{mk(0, 1), mk(1, 2), mk(2, 1), mk(3, 2)})
+	if err != nil || n != 4 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if len(f.objects) != 2 {
+		t.Fatalf("%d objects, want 2 (one per schema version)", len(f.objects))
+	}
+	// A record without a schema bounds the batch.
+	noSchema := mk(5, 1)
+	delete(noSchema.Metadata, opencdc.MetadataPayloadSchemaSubject)
+	n, err = w.Write(context.Background(), []opencdc.Record{mk(4, 1), noSchema, mk(6, 1)})
+	if n != 1 || !codes.Is(err, codes.SchemaMissing) {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+}

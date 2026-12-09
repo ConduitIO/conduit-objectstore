@@ -60,6 +60,8 @@ const (
 	CompressionGzip    Compression = "gzip"
 	// CompressionSnappy is only valid for parquet.
 	CompressionSnappy Compression = "snappy"
+	// CompressionZstd is only valid for the typed parquet layout.
+	CompressionZstd Compression = "zstd"
 )
 
 // Config keys of the settings validated here, for error messages.
@@ -140,6 +142,8 @@ type Encoder struct {
 	// Family names the connector in error codes ("s3", "gcs", "azure"); empty
 	// means "objectstore".
 	Family string
+	// Typed, when set, selects the typed Parquet layout (see WithTyped).
+	Typed *Typed
 }
 
 // NewEncoder validates the format options and returns the encoder. separator
@@ -153,6 +157,11 @@ func NewEncoder(f Format, separator, extension string, c Compression) (Encoder, 
 	e := Encoder{Format: f, Compression: c}
 	switch c {
 	case CompressionDefault, CompressionNone, CompressionGzip:
+	case CompressionZstd:
+		if f != Parquet {
+			return Encoder{}, fmt.Errorf("%s: %q is only supported with format parquet; use none or gzip with format %s",
+				ConfigKeyCompression, c, f)
+		}
 	case CompressionSnappy:
 		if f != Parquet {
 			return Encoder{}, fmt.Errorf("%s: %q is only supported with format parquet; use none or gzip with format %s",
@@ -266,6 +275,12 @@ func (e *RecordError) Unwrap() error { return e.Err }
 // encoded, so the prefix is a complete, valid object and never contains part
 // of the refused record.
 func (e Encoder) MakeBytes(records []opencdc.Record) ([]byte, error) {
+	return e.MakeObject(records, ObjectMeta{})
+}
+
+// MakeObject is MakeBytes for an object whose row columns need the object's
+// writer id, counter and time (the typed layout). Other layouts ignore meta.
+func (e Encoder) MakeObject(records []opencdc.Record, meta ObjectMeta) ([]byte, error) {
 	n := len(records)
 	var refused error
 	for i, r := range records {
@@ -277,7 +292,7 @@ func (e Encoder) MakeBytes(records []opencdc.Record) ([]byte, error) {
 	if n == 0 {
 		return nil, refused
 	}
-	b, err := e.encode(records[:n])
+	b, err := e.encode(records[:n], meta)
 	if err != nil {
 		// Not attributable to one record: nothing of the batch is stored.
 		return nil, err
@@ -321,15 +336,21 @@ func (e Encoder) Check(r opencdc.Record) error {
 			}
 		}
 	case Parquet:
+		if e.Typed != nil {
+			return e.Typed.check(r)
+		}
 	}
 	return nil
 }
 
-func (e Encoder) encode(records []opencdc.Record) ([]byte, error) {
+func (e Encoder) encode(records []opencdc.Record, meta ObjectMeta) ([]byte, error) {
 	var b []byte
 	var err error
 	switch e.Format {
 	case Parquet:
+		if e.Typed != nil {
+			return e.Typed.encode(records, e.compression(), meta)
+		}
 		b, err = makeParquetBytes(records, e.compression())
 	case JSON:
 		b, err = makeJSONBytes(records)
