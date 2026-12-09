@@ -14,6 +14,7 @@ gcs-read-back-before-already-identical
 hns-refused
 hns-unverifiable-refused
 key-rules-before-write
+local-timestamp-wall-clock
 pin-identity-checked
 pin-uuid-checked
 protection-check-at-open

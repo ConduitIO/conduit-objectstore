@@ -161,6 +161,7 @@ func (w *walker) primitive(t *avro.PrimitiveSchema, path string) (node, error) {
 				// differs by the process's zone; the value to store is the
 				// wall clock itself, read as UTC. Without this a pipeline
 				// under TZ=America/Los_Angeles wrote 10:00 as 18:00.
+				// guard: local-timestamp-wall-clock tests=^TestLocalTimestamp_IgnoresTheProcessTimeZone$
 				if local {
 					x = time.Date(x.Year(), x.Month(), x.Day(), x.Hour(), x.Minute(), x.Second(), x.Nanosecond(), time.UTC)
 				}

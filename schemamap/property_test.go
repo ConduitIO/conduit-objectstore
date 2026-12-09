@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -281,6 +282,7 @@ func TestSchemamapProperty_ParquetRoundTrip(t *testing.T) {
 		mem := memory.NewGoAllocator()
 		b := array.NewRecordBuilder(mem, c.Arrow())
 		defer b.Release()
+		var written []map[string]any
 		for range rows {
 			row := map[string]any{}
 			for i, ty := range types {
@@ -291,6 +293,7 @@ func TestSchemamapProperty_ParquetRoundTrip(t *testing.T) {
 			if err := c.AppendRow(b, row); err != nil {
 				t.Fatalf("AppendRow(%v) for %s: %v", row, avroText, err)
 			}
+			written = append(written, row)
 		}
 		rec := b.NewRecordBatch()
 		defer rec.Release()
@@ -332,9 +335,145 @@ func TestSchemamapProperty_ParquetRoundTrip(t *testing.T) {
 			if !array.Equal(cat, rec.Column(i)) {
 				t.Fatalf("column %d (%s) differs after the Parquet round trip\nschema %s\nwritten %v\nread    %v", i, rec.ColumnName(i), avroText, rec.Column(i), cat)
 			}
+			// The read-back values equal the ORIGINAL Avro values the codec
+			// would hand over, not only the Arrow data that was appended: a bug
+			// symmetric between the appender and the reader cannot hide.
+			for r, row := range written {
+				got := normArrow(cat, r)
+				want := normGo(row[rec.ColumnName(i)], rec.Schema().Field(i).Type)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("column %s row %d: read back %#v, the original value is %#v\nschema %s", rec.ColumnName(i), r, got, want, avroText)
+				}
+			}
 			cat.Release()
 		}
 	})
+}
+
+// normGo turns an original Go value (what the Avro codec hands over) into a
+// canonical form for the Arrow type it must be stored as, independently of the
+// appenders.
+func normGo(v any, dt arrow.DataType) any { //nolint:gocyclo // one case per Arrow type
+	if v == nil {
+		return nil
+	}
+	switch dt.ID() {
+	case arrow.BOOL, arrow.STRING:
+		return v
+	case arrow.INT32, arrow.INT64:
+		return reflect.ValueOf(v).Convert(reflect.TypeOf(int64(0))).Interface()
+	case arrow.FLOAT32, arrow.FLOAT64:
+		return reflect.ValueOf(v).Convert(reflect.TypeOf(float64(0))).Interface()
+	case arrow.BINARY, arrow.FIXED_SIZE_BINARY:
+		return string(v.([]byte))
+	case arrow.EXTENSION:
+		return strings.ToLower(v.(string))
+	case arrow.DECIMAL128:
+		return v.(*big.Rat).RatString()
+	case arrow.DATE32:
+		return v.(time.Time).UTC().Unix() / 86400
+	case arrow.TIME32:
+		return int64(v.(time.Duration) / time.Millisecond)
+	case arrow.TIME64:
+		return int64(v.(time.Duration) / time.Microsecond)
+	case arrow.TIMESTAMP:
+		ts := dt.(*arrow.TimestampType)
+		x := v.(time.Time)
+		if ts.TimeZone == "" { // local: the wall clock, read as UTC
+			x = time.Date(x.Year(), x.Month(), x.Day(), x.Hour(), x.Minute(), x.Second(), x.Nanosecond(), time.UTC)
+		}
+		switch ts.Unit {
+		case arrow.Millisecond:
+			return x.UnixMilli()
+		case arrow.Microsecond:
+			return x.UnixMicro()
+		}
+		return x.UnixNano()
+	case arrow.LIST:
+		el := dt.(*arrow.ListType).Elem()
+		in := v.([]any)
+		out := make([]any, len(in))
+		for i, e := range in {
+			out[i] = normGo(e, el)
+		}
+		return out
+	case arrow.MAP:
+		it := dt.(*arrow.MapType).ItemType()
+		out := map[string]any{}
+		for k, e := range v.(map[string]any) {
+			out[k] = normGo(e, it)
+		}
+		return out
+	case arrow.STRUCT:
+		st := dt.(*arrow.StructType)
+		m := v.(map[string]any)
+		out := map[string]any{}
+		for _, f := range st.Fields() {
+			out[f.Name] = normGo(m[f.Name], f.Type)
+		}
+		return out
+	}
+	panic("normGo: unhandled " + dt.String())
+}
+
+// normArrow reads row i of a read-back column in the same canonical form.
+func normArrow(a arrow.Array, i int) any { //nolint:gocyclo // one case per Arrow type
+	if a.IsNull(i) {
+		return nil
+	}
+	switch c := a.(type) {
+	case *array.Boolean:
+		return c.Value(i)
+	case *array.Int32:
+		return int64(c.Value(i))
+	case *array.Int64:
+		return c.Value(i)
+	case *array.Float32:
+		return float64(c.Value(i))
+	case *array.Float64:
+		return c.Value(i)
+	case *array.String:
+		return c.Value(i)
+	case *array.Binary:
+		return string(c.Value(i))
+	case *array.FixedSizeBinary:
+		return string(c.Value(i))
+	case *extensions.UUIDArray:
+		return c.Value(i).String()
+	case *array.Decimal128:
+		scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(c.DataType().(*arrow.Decimal128Type).Scale)), nil)
+		return new(big.Rat).SetFrac(c.Value(i).BigInt(), scale).RatString()
+	case *array.Date32:
+		return int64(c.Value(i))
+	case *array.Time32:
+		return int64(c.Value(i))
+	case *array.Time64:
+		return int64(c.Value(i))
+	case *array.Timestamp:
+		return int64(c.Value(i))
+	case *array.List:
+		start, end := c.ValueOffsets(i)
+		out := make([]any, 0, end-start)
+		for j := start; j < end; j++ {
+			out = append(out, normArrow(c.ListValues(), int(j)))
+		}
+		return out
+	case *array.Map:
+		start, end := c.ValueOffsets(i)
+		out := map[string]any{}
+		for j := start; j < end; j++ {
+			out[c.Keys().(*array.String).Value(int(j))] = normArrow(c.Items(), int(j))
+		}
+		return out
+	case *array.Struct:
+		st := c.DataType().(*arrow.StructType)
+		out := map[string]any{}
+		for k, f := range st.Fields() {
+			out[f.Name] = normArrow(c.Field(k), i)
+		}
+		return out
+	}
+	panic(fmt.Sprintf("normArrow: unhandled %T", a))
 }
 
 // TestSchemamapProperty_LocalTimestampWallClock: whatever the process zone, a
