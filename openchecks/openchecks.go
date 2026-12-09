@@ -140,11 +140,11 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 		return res, err
 	}
 	hns, herr := t.HierarchicalNamespace(ctx)
-	// guard: hns-unverifiable-refused tests=^TestRun_HNSUnverifiable$
 	// The knob waives only a successful read that omits the flag. A read that
 	// failed (403, 5xx, network) says nothing about the namespace and stays
 	// refused.
 	waived := o.AssumeFlatNamespace && errors.Is(herr, store.ErrHNSFlagMissing)
+	// guard: hns-unverifiable-refused tests=^TestRun_HNSUnverifiable$
 	if herr != nil && !waived {
 		return res, codes.NewConfig(fam, codes.HNSUnverifiable, "whether the bucket has a hierarchical namespace cannot be read (%v), and a conditional create is not shown to be honoured there, so the connector cannot write safely. "+
 			"Grant the permission that reads it. (allowUnprotectedBucket does not waive this check.)", herr)
