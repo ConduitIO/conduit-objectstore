@@ -204,10 +204,15 @@ func (a *Azure) Protection(ctx context.Context) (store.Protection, error) {
 	if (cp.HasImmutabilityPolicy != nil && *cp.HasImmutabilityPolicy) || (cp.IsImmutableStorageWithVersioningEnabled != nil && *cp.IsImmutableStorageWithVersioningEnabled) {
 		p.Retention = true
 	}
+	// Fail closed: a namespace type that cannot be read is not "flat".
 	info, err := a.container.GetAccountInfo(ctx, nil)
-	if err == nil && info.IsHierarchicalNamespaceEnabled != nil {
-		p.HierarchicalNamespace = *info.IsHierarchicalNamespaceEnabled
+	if err != nil {
+		return p, fmt.Errorf("reading whether the account has a hierarchical namespace: %w", err)
 	}
+	if info.IsHierarchicalNamespaceEnabled == nil {
+		return p, errors.New("the service did not say whether the account has a hierarchical namespace")
+	}
+	p.HierarchicalNamespace = *info.IsHierarchicalNamespaceEnabled
 	return p, nil
 }
 
