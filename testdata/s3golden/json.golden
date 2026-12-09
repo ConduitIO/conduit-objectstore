@@ -1,0 +1,5 @@
+{"Operation":"create","Position":"p1","Payload":"hello","Key":"k1","Metadata":{"kafka.partition":"3","opencdc.collection":"orders","opencdc.createdAt":"1700000000000000000"}}
+{"Operation":"update","Position":"p2","Payload":"{\"id\":2,\"n\":1.5,\"name\":\"ünï\",\"region\":\"us\",\"tags\":[\"a\",\"b\"],\"ts\":\"2023-11-14T21:13:20Z\"}","Key":"{\"id\":2}","Metadata":{"kafka.partition":"7","opencdc.collection":"users","opencdc.createdAt":"1700000000000000000"}}
+{"Operation":"delete","Position":"p3","Payload":"","Key":"k3","Metadata":{"kafka.partition":"1","opencdc.collection":"orders"}}
+{"Operation":"snapshot","Position":"p4","Payload":"","Key":"","Metadata":null}
+{"Operation":"create","Position":"p5","Payload":"{\"region\":\"eu/west\",\"ts\":\"2023-11-14T22:13:20Z\"}","Key":"k5","Metadata":{"kafka.partition":"0","opencdc.collection":"orders"}}

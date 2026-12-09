@@ -1,0 +1,55 @@
+name: guardmut
+
+# Guard-mutation gate (ConduitIO/conduit tools/guardmut, pinned). Each
+# `// guard: <name> tests=<regexp>` marker is removed in turn and the named
+# test must fail. Survivors fail the job; the baseline may only shrink and is
+# empty. Not a required check until it has a green history.
+on:
+  schedule:
+    - cron: '25 5 * * *'
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Full ConduitIO/conduit commit SHA (main at 2026-12-08); bump deliberately.
+  GUARDMUT_REF: a62e3a1447b0b9bbd8bc97d665eb8a36ecdcdb9c
+
+jobs:
+  guardmut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: 'go.mod'
+      - name: Baseline and guard list may only shrink
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          mb=$(git merge-base "$BASE_SHA" HEAD)
+          names() { sed -e 's/#.*//' -e 's/|.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | grep -v '^$' | sort -u || true; }
+          show() { git show "$mb:$1" 2>/dev/null || true; }
+          added=$(comm -13 <(show .github/guardmut-baseline.txt | names) <(names < .github/guardmut-baseline.txt) || true)
+          removed=$(comm -23 <(show .github/guardmut-guards.txt | names) <(names < .github/guardmut-guards.txt) || true)
+          if [ -n "$added" ]; then echo "::error::baseline gained entries: $added"; exit 1; fi
+          if [ -n "$removed" ]; then echo "::error::guard list lost entries: $removed (needs a guardmut-removed: line in the PR body and a maintainer decision)"; exit 1; fi
+      - name: Build guardmut from ConduitIO/conduit at a pinned commit
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/ConduitIO/conduit.git "$RUNNER_TEMP/conduit"
+          git -C "$RUNNER_TEMP/conduit" checkout "$GUARDMUT_REF" -- tools
+          (cd "$RUNNER_TEMP/conduit/tools" && go build -o "$RUNNER_TEMP/guardmut" ./guardmut)
+      - name: Remove each marked guard and run its tests
+        run: |
+          "$RUNNER_TEMP/guardmut" -root . -dirs writer \
+            -baseline .github/guardmut-baseline.txt -guards .github/guardmut-guards.txt \
+            -parallel 2 -timeout 10m -summary "$GITHUB_STEP_SUMMARY"

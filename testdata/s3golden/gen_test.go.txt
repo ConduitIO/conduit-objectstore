@@ -1,0 +1,121 @@
+package goldengen
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/conduitio/conduit-commons/opencdc"
+	"github.com/conduitio/conduit-connector-s3/destination/format"
+	"github.com/conduitio/conduit-connector-s3/destination/partitioner"
+)
+
+func records() []opencdc.Record {
+	return []opencdc.Record{
+		{Operation: opencdc.OperationCreate, Position: opencdc.Position("p1"), Key: opencdc.RawData("k1"),
+			Payload:  opencdc.Change{After: opencdc.RawData("hello")},
+			Metadata: opencdc.Metadata{"opencdc.collection": "orders", "kafka.partition": "3", "opencdc.createdAt": "1700000000000000000"}},
+		{Operation: opencdc.OperationUpdate, Position: opencdc.Position("p2"), Key: opencdc.StructuredData{"id": 2},
+			Payload:  opencdc.Change{After: opencdc.StructuredData{"id": 2, "name": "ünï", "n": 1.5, "tags": []any{"a", "b"}, "region": "us", "ts": "2023-11-14T21:13:20Z"}},
+			Metadata: opencdc.Metadata{"opencdc.collection": "users", "kafka.partition": "7", "opencdc.createdAt": "1700000000000000000"}},
+		{Operation: opencdc.OperationDelete, Position: opencdc.Position("p3"), Key: opencdc.RawData("k3"),
+			Metadata: opencdc.Metadata{"opencdc.collection": "orders", "kafka.partition": "1"}},
+		{Operation: opencdc.OperationSnapshot, Position: opencdc.Position("p4"),
+			Payload: opencdc.Change{After: opencdc.RawData("")}},
+		{Operation: opencdc.OperationCreate, Position: opencdc.Position("p5"), Key: opencdc.RawData("k5"),
+			Payload: opencdc.Change{After: opencdc.StructuredData{"region": "eu/west", "ts": "2023-11-14T22:13:20Z"}},
+			Metadata: opencdc.Metadata{"opencdc.collection": "orders", "kafka.partition": "0"}},
+	}
+}
+
+func TestGen(t *testing.T) {
+	out := os.Getenv("GOLDEN_OUT")
+	if out == "" {
+		t.Skip("GOLDEN_OUT not set")
+	}
+	os.MkdirAll(out, 0o755)
+	type enc struct {
+		name string
+		f    format.Format
+		sep  string
+		ext  string
+		c    format.Compression
+		recs []opencdc.Record
+	}
+	all := records()
+	// parquet-go writes map entries in map iteration order; one entry per
+	// record keeps the golden bytes deterministic.
+	pq := records()[:4]
+	for i := range pq {
+		if len(pq[i].Metadata) > 1 {
+			pq[i].Metadata = opencdc.Metadata{"opencdc.collection": "x"}
+		}
+	}
+	// bytearray cannot hold records without payload: use those with one.
+	withPayload := []opencdc.Record{all[0], all[1], all[4]}
+	encs := []enc{
+		{"json", format.JSON, "", "", "", all},
+		{"json-gzip", format.JSON, "", "", format.CompressionGzip, all},
+		{"bytearray", format.ByteArray, "\\n", "", "", withPayload},
+		{"bytearray-ext", format.ByteArray, "|", ".dat", "", withPayload},
+		{"bytearray-gzip", format.ByteArray, "\\n", "", format.CompressionGzip, withPayload},
+		{"parquet-default", format.Parquet, "", "", "", pq},
+		{"parquet-none", format.Parquet, "", "", format.CompressionNone, pq},
+		{"parquet-snappy", format.Parquet, "", "", format.CompressionSnappy, pq},
+	}
+	manifest := map[string]any{}
+	for _, e := range encs {
+		en, err := format.NewEncoder(e.f, e.sep, e.ext, e.c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := en.MakeBytes(e.recs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b2, _ := en.MakeBytes(e.recs)
+		det := string(b) == string(b2)
+		fn := e.name + ".golden"
+		os.WriteFile(filepath.Join(out, fn), b, 0o644)
+		manifest[e.name] = map[string]any{"file": fn, "ext": en.Ext(), "mime": en.MimeType(), "deterministic": det, "records": len(e.recs)}
+	}
+	now := time.Date(2023, 11, 14, 22, 13, 20, 0, time.UTC)
+	dirs := map[string]any{}
+	cfgs := map[string]partitioner.Config{
+		"default":      {Kind: "default"},
+		"field":        {Kind: "field", Fields: []string{"region"}},
+		"hourly-rec":   {Kind: "hourly", TimestampExtractor: "record"},
+		"daily-wall":   {Kind: "daily", TimestampExtractor: "wallclock"},
+		"time-custom":  {Kind: "time", PathFormat: "'y'=YYYY/'m'=MM/'d'=dd", Duration: 24 * time.Hour, Timezone: "Europe/Berlin", TimestampExtractor: "wallclock"},
+		"time-field":   {Kind: "time", PathFormat: "'d'=YYYY-MM-dd", Duration: time.Hour, TimestampExtractor: "recordField", TimestampField: "ts"},
+	}
+	for name, cfg := range cfgs {
+		fn, err := partitioner.New(cfg)
+		if err != nil {
+			dirs[name] = "ERR " + err.Error()
+			continue
+		}
+		res := []string{}
+		for _, r := range all {
+			d, err := fn(r, now)
+			if err != nil {
+				res = append(res, "ERR")
+				continue
+			}
+			res = append(res, d)
+		}
+		dirs[name] = map[string]any{"cfg": cfg, "dirs": res}
+	}
+	esc := []string{}
+	for _, s := range []string{"a/b", "a b", "ü", "x%y", "..", ".", "a=b", "tab\t", "end."} {
+		esc = append(esc, s+" -> "+partitioner.Escape(s))
+	}
+	dirs["escape"] = esc
+	mb, _ := json.MarshalIndent(map[string]any{"formats": manifest, "partitioners": dirs}, "", "  ")
+	os.WriteFile(filepath.Join(out, "manifest.json"), mb, 0o644)
+	fmt.Println(hex.EncodeToString(mb[:4]))
+}

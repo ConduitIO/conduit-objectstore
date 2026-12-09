@@ -1,0 +1,4 @@
+*.test
+*.out
+testdata/rapid/
+**/testdata/rapid/

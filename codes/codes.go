@@ -1,0 +1,139 @@
+// Copyright © 2026 Meroxa, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package codes holds the stable error codes of the object-storage family.
+//
+// A code is machine-readable: it starts the message of every user-facing
+// error as "<family>.destination.<code>", for example
+// "gcs.destination.key_exists", so logs, DLQ records and agents can match on
+// it without parsing prose. The family names the connector ("s3", "gcs",
+// "azure"); the code names the condition and is the same in every family.
+package codes
+
+import (
+	"errors"
+	"fmt"
+)
+
+// Code is a stable error code without its family prefix. Match an error
+// against it with Is.
+type Code string
+
+// The codes of the family. Changing the text of one is a breaking change.
+const (
+	// NullValue: format bytearray got a record without a payload (a delete or
+	// a Kafka tombstone).
+	NullValue Code = "null_value"
+	// InvalidUTF8: format json got bytes that are not valid UTF-8, which a
+	// JSON string cannot hold without replacing them.
+	InvalidUTF8 Code = "invalid_utf8"
+	// PartitionValue: a record lacks the value its partitioner needs.
+	PartitionValue Code = "partition_value"
+	// PartitionerConfig: the partitioner configuration is invalid.
+	PartitionerConfig Code = "partitioner_config"
+	// KeyExists: an object with the key exists and is not provably this
+	// writer's own earlier write. The records are not acknowledged.
+	KeyExists Code = "key_exists"
+	// ConditionalConflict: the store refused the conditional create because a
+	// conflicting operation on the key was in progress. Transient.
+	ConditionalConflict Code = "conditional_conflict"
+	// ConditionalWritesUnsupported: the store does not honour a conditional
+	// create, so the connector cannot write safely.
+	ConditionalWritesUnsupported Code = "conditional_writes_unsupported"
+	// KeyInvalid: the object key violates the store's naming rules. The
+	// record fails; the key is never rewritten.
+	KeyInvalid Code = "key_invalid"
+	// RecordTooLarge: one record's encoded object exceeds the store's bound
+	// on its own.
+	RecordTooLarge Code = "record_too_large"
+)
+
+// Error is an error with a stable code. Its message is
+// "<family>.destination.<code>: <msg>".
+type Error struct {
+	Family string
+	Code   Code
+	Msg    string
+	Err    error
+}
+
+// New returns an Error. family "" means "objectstore".
+func New(family string, c Code, format string, args ...any) *Error {
+	return &Error{Family: family, Code: c, Msg: fmt.Sprintf(format, args...)}
+}
+
+// Wrap returns an Error that also unwraps to err.
+func Wrap(family string, c Code, err error, format string, args ...any) *Error {
+	e := New(family, c, format, args...)
+	e.Err = err
+	return e
+}
+
+// Prefix returns "<family>.destination.<code>".
+func (c Code) Prefix(family string) string {
+	if family == "" {
+		family = DefaultFamily
+	}
+	return family + ".destination." + string(c)
+}
+
+// DefaultFamily is used when a component is not given a family name.
+const DefaultFamily = "objectstore"
+
+// Error returns "<family>.destination.<code>: <msg>: <cause>".
+func (e *Error) Error() string {
+	s := e.Code.Prefix(e.Family)
+	if e.Msg != "" {
+		s += ": " + e.Msg
+	}
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+	return s
+}
+
+// Unwrap returns the wrapped error, if any.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Is reports whether any error in err's chain is an *Error with code c.
+func Is(err error, c Code) bool {
+	for err != nil {
+		if e, ok := err.(*Error); ok && e.Code == c { //nolint:errorlint // walking the chain by hand
+			return true
+		}
+		switch x := err.(type) { //nolint:errorlint // walking the chain by hand
+		case interface{ Unwrap() error }:
+			err = x.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, e := range x.Unwrap() {
+				if Is(e, c) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// CodeOf returns the code of the first *Error in err's chain.
+func CodeOf(err error) (Code, bool) {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Code, true
+	}
+	return "", false
+}
