@@ -42,6 +42,7 @@ type fake struct {
 	readError error
 	hns       bool
 	hnsErr    error
+	ident     *store.Identity
 }
 
 func newFake() *fake {
@@ -68,6 +69,17 @@ func (f *fake) MaxObjectBytes() int64 { return 1 << 20 }
 func (f *fake) Rules() keys.Rules     { return keys.GCS }
 func (f *fake) Exists(context.Context) (bool, error) {
 	return !f.missing, nil
+}
+
+func (f *fake) EmulatorIdentity() (store.Identity, bool) {
+	if f.ident == nil {
+		return store.Identity{}, false
+	}
+	return *f.ident, true
+}
+
+func azurite() *store.Identity {
+	return &store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://127.0.0.1:10000/devstoreaccount1"}
 }
 
 func (f *fake) HierarchicalNamespace(context.Context) (bool, error)  { return f.hns, f.hnsErr }
@@ -155,12 +167,12 @@ func TestRun_ProtectionRequired(t *testing.T) {
 func TestRun_HNSRefused(t *testing.T) {
 	f := newFake()
 	f.hns = true
+	f.ident = azurite()
 	o := opts(&warnings{})
 	o.AllowUnpinned, o.AllowUnprotectedBucket = true, true // no opt-in reaches HNS
 	_, err := Run(context.Background(), f, o)
 	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
 	o.AssumeFlatNamespace = true // and neither does the emulator knob
-	o.Account, o.AccountKey, o.Endpoint = AzuriteAccount, AzuriteKey, "http://localhost:10000/devstoreaccount1"
 	_, err = Run(context.Background(), f, o)
 	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
 }
@@ -184,9 +196,9 @@ func TestRun_HNSUnverifiable(t *testing.T) {
 
 	// The emulator knob is separate, loud, and warns on every Open.
 	var w warnings
+	f.ident = azurite()
 	o2 := opts(&w)
 	o2.AllowUnpinned, o2.AllowUnprotectedBucket, o2.AssumeFlatNamespace = true, true, true
-	o2.Account, o2.AccountKey, o2.Endpoint = AzuriteAccount, AzuriteKey, "http://127.0.0.1:10000/devstoreaccount1"
 	f.protErr = errors.New("403")
 	f.hnsErr = fmt.Errorf("account info: %w", store.ErrHNSFlagMissing)
 	if _, err := Run(context.Background(), f, o2); err != nil {
@@ -321,33 +333,30 @@ func TestRun_PinUnreadable(t *testing.T) {
 	wantCode(t, err, codes.PinUnreadable, "fam.config.pin_unreadable")
 }
 
-// The emulator knob cannot be used for a real account: a real-looking account
-// behind a custom endpoint, with a SAS that cannot read the flag, is refused
-// even with every opt-in.
+// The emulator knob is judged on the identity of the client that makes the
+// requests (the store itself), not on parameters beside it.
 func TestRun_EmulatorKnobIsGated(t *testing.T) {
 	for name, tc := range map[string]struct {
-		account, endpoint string
-		key               string
-		extra             []string
-		ok                bool
+		id *store.Identity
+		ok bool
 	}{
-		"azurite on 127.0.0.1":          {AzuriteAccount, "http://127.0.0.1:10000/devstoreaccount1", AzuriteKey, nil, true},
-		"azurite on localhost":          {AzuriteAccount, "http://localhost:10000/devstoreaccount1", AzuriteKey, nil, true},
-		"azurite on ::1":                {AzuriteAccount, "http://[::1]:10000/devstoreaccount1", AzuriteKey, nil, true},
-		"azurite on compose host":       {AzuriteAccount, "http://azurite:10000/devstoreaccount1", AzuriteKey, []string{"azurite"}, true},
-		"azurite on unlisted host":      {AzuriteAccount, "http://azurite:10000/devstoreaccount1", AzuriteKey, nil, false},
-		"real account, custom endpoint": {"contosolake", "https://contosolake.privatelink.blob.core.windows.net", "realkey==", nil, false},
-		"real account on loopback":      {"contosolake", "http://127.0.0.1:10000/contosolake", "realkey==", nil, false},
-		"azurite name, public host":     {AzuriteAccount, "https://example.com/devstoreaccount1", AzuriteKey, nil, false},
-		"no endpoint":                   {AzuriteAccount, "", AzuriteKey, nil, false},
-		"lookalike host":                {AzuriteAccount, "http://127.0.0.1.evil.example/devstoreaccount1", AzuriteKey, nil, false},
+		"azurite on 127.0.0.1":      {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://127.0.0.1:10000/devstoreaccount1"}, true},
+		"azurite on localhost":      {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://localhost:10000/devstoreaccount1"}, true},
+		"azurite on ::1":            {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://[::1]:10000/devstoreaccount1"}, true},
+		"azurite on a service name": {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://azurite:10000/devstoreaccount1"}, false},
+		"real account":              {&store.Identity{Account: "contosolake", Key: "realkey==", URL: "https://contosolake.privatelink.blob.core.windows.net/c"}, false},
+		"real account on loopback":  {&store.Identity{Account: "contosolake", Key: "realkey==", URL: "http://127.0.0.1:10000/contosolake"}, false},
+		"azurite name, real key":    {&store.Identity{Account: AzuriteAccount, Key: "a-real-key", URL: "http://127.0.0.1:10000/devstoreaccount1"}, false},
+		"azurite, public host":      {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "https://example.com/devstoreaccount1"}, false},
+		"lookalike host":            {&store.Identity{Account: AzuriteAccount, Key: AzuriteKey, URL: "http://127.0.0.1.evil.example/devstoreaccount1"}, false},
+		"no shared key (SAS)":       {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake()
 			f.hnsErr = fmt.Errorf("account info: %w", store.ErrHNSFlagMissing)
+			f.ident = tc.id
 			o := opts(&warnings{})
 			o.AllowUnpinned, o.AllowUnprotectedBucket, o.AssumeFlatNamespace = true, true, true
-			o.Account, o.AccountKey, o.Endpoint, o.EmulatorHosts = tc.account, tc.key, tc.endpoint, tc.extra
 			_, err := Run(context.Background(), f, o)
 			if tc.ok {
 				if err != nil {
@@ -360,9 +369,21 @@ func TestRun_EmulatorKnobIsGated(t *testing.T) {
 	}
 }
 
-// Azurite's account and key on a loopback endpoint, but the namespace read FAILED
-// (403, 5xx, network): that says nothing about the namespace, and the knob does
-// not waive it. Only a successful answer without the flag is waived.
+// Only the account is wrong: right key, loopback, wrong account. This test is
+// the proof that the account check is needed: without it the knob would be
+// honoured.
+func TestRun_EmulatorKnobWrongAccount(t *testing.T) {
+	f := newFake()
+	f.hnsErr = fmt.Errorf("account info: %w", store.ErrHNSFlagMissing)
+	f.ident = &store.Identity{Account: "contosolake", Key: AzuriteKey, URL: "http://127.0.0.1:10000/contosolake"}
+	o := opts(&warnings{})
+	o.AllowUnpinned, o.AllowUnprotectedBucket, o.AssumeFlatNamespace = true, true, true
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.EmulatorKnobRefused, "fam.config.emulator_knob_refused")
+}
+
+// Azurite's identity but the namespace read FAILED (403, 5xx, network): the
+// knob waives only a successful answer without the flag.
 func TestRun_EmulatorKnobWaivesOnlyAMissingFlag(t *testing.T) {
 	for name, herr := range map[string]error{
 		"403":     errors.New("403 AuthorizationFailure"),
@@ -372,19 +393,11 @@ func TestRun_EmulatorKnobWaivesOnlyAMissingFlag(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newFake()
 			f.hnsErr = herr
+			f.ident = azurite()
 			o := opts(&warnings{})
 			o.AllowUnpinned, o.AllowUnprotectedBucket, o.AssumeFlatNamespace = true, true, true
-			o.Account, o.AccountKey, o.Endpoint = AzuriteAccount, AzuriteKey, "http://127.0.0.1:10000/devstoreaccount1"
 			_, err := Run(context.Background(), f, o)
 			wantCode(t, err, codes.HNSUnverifiable, "fam.config.hns_unverifiable")
 		})
 	}
-	// A real account's key with the Azurite account name is refused.
-	f := newFake()
-	f.hnsErr = fmt.Errorf("x: %w", store.ErrHNSFlagMissing)
-	o := opts(&warnings{})
-	o.AllowUnpinned, o.AllowUnprotectedBucket, o.AssumeFlatNamespace = true, true, true
-	o.Account, o.AccountKey, o.Endpoint = AzuriteAccount, "a-real-key", "http://127.0.0.1:10000/devstoreaccount1"
-	_, err := Run(context.Background(), f, o)
-	wantCode(t, err, codes.EmulatorKnobRefused, "fam.config.emulator_knob_refused")
 }

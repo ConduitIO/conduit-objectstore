@@ -3,7 +3,10 @@ azure-read-back-before-already-identical
 azure-single-put-bound
 bucket-missing-refused
 confirmed-outcome-only
+emulator-account-checked
+emulator-key-checked
 emulator-knob-gated
+emulator-loopback-checked
 encoded-size-bound-before-put
 expected-pin-beats-create
 gcs-put-if-absent-not-overwrite

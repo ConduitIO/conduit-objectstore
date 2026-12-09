@@ -80,22 +80,11 @@ type Options struct {
 	// exists for emulators, which do not report it; it is not an opt-out of
 	// the hierarchical-namespace refusal (a bucket that says it has one is
 	// still refused) and it logs a warning on every Open. It is honoured only
-	// for the Azurite development account (Account == "devstoreaccount1") on a
-	// loopback endpoint (127.0.0.0/8, ::1, localhost) or a host named in
-	// EmulatorHosts; anything else is refused with emulator_knob_refused, so a
-	// real account behind a custom endpoint can never use it.
+	// when the store itself (store.EmulatorIdentifier: the client that makes
+	// the requests) was built from the Azurite development account and key and
+	// its URL is loopback (127.0.0.0/8, ::1, localhost); there is no list of
+	// extra hosts. Anything else is refused with emulator_knob_refused.
 	AssumeFlatNamespace bool
-	// Account is the storage account name, for the emulator gate.
-	Account string
-	// AccountKey is the shared key in use, for the emulator gate: the knob is
-	// honoured only with Azurite's well-known development key. It is never
-	// logged.
-	AccountKey string
-	// Endpoint is the service endpoint URL, for the emulator gate.
-	Endpoint string
-	// EmulatorHosts are extra host names the gate accepts (a docker-compose
-	// service name in tests).
-	EmulatorHosts []string
 	// Warn logs a warning; each opt-in logs through it on every Open.
 	Warn func(msg string)
 	// NewUUID returns a random UUID; default crypto/rand.
@@ -124,7 +113,7 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	// The emulator knob is checked before the store is touched: a real account
 	// that sets it is refused without a single request.
 	// guard: emulator-knob-gated tests=^TestRun_EmulatorKnobIsGated$
-	if err := checkEmulatorKnob(o); err != nil {
+	if err := checkEmulatorKnob(t, o); err != nil {
 		return res, err
 	}
 	exists, err := t.Exists(ctx)
@@ -255,20 +244,40 @@ const AzuriteAccount = "devstoreaccount1"
 // with any real account's key.
 const AzuriteKey = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
 
-// checkEmulatorKnob refuses AssumeFlatNamespace for anything but the Azurite
-// development account on a loopback or explicitly allowed host.
-func checkEmulatorKnob(o Options) error {
+// checkEmulatorKnob refuses AssumeFlatNamespace unless the store's own client
+// is the Azurite development account on a loopback URL. The identity comes
+// from the store, not from parameters beside it, so a connector cannot show
+// one account to the gate and authenticate as another.
+func checkEmulatorKnob(t Target, o Options) error {
 	if !o.AssumeFlatNamespace {
 		return nil
 	}
-	if o.Account == AzuriteAccount && o.AccountKey == AzuriteKey && emulatorHost(o.Endpoint, o.EmulatorHosts) {
-		return nil
+	if ei, ok := t.(store.EmulatorIdentifier); ok {
+		if id, ok := ei.EmulatorIdentity(); ok {
+			// guard: emulator-account-checked tests=^TestRun_EmulatorKnobWrongAccount$
+			if id.Account != AzuriteAccount {
+				return knobRefused(o.Family, "the account is not "+AzuriteAccount)
+			}
+			// guard: emulator-key-checked tests=^TestRun_EmulatorKnobIsGated$
+			if id.Key != AzuriteKey {
+				return knobRefused(o.Family, "the key is not Azurite's development key")
+			}
+			// guard: emulator-loopback-checked tests=^TestRun_EmulatorKnobIsGated$
+			if !loopbackURL(id.URL) {
+				return knobRefused(o.Family, "the endpoint is not a loopback address")
+			}
+			return nil
+		}
 	}
-	return codes.NewConfig(o.Family, codes.EmulatorKnobRefused, "store.assumeFlatNamespace is for emulators: it is honoured only for the account %q with Azurite's development key on a loopback endpoint (127.0.0.0/8, ::1, localhost), "+
-		"not for account %q at this endpoint. Remove it and grant the permission that reads the namespace flag", AzuriteAccount, o.Account)
+	return knobRefused(o.Family, "the store was not built from a shared key")
 }
 
-func emulatorHost(endpoint string, extra []string) bool {
+func knobRefused(family, why string) error {
+	return codes.NewConfig(family, codes.EmulatorKnobRefused, "store.assumeFlatNamespace is for emulators: it is honoured only for the Azurite development account (%q, with its development key) on a loopback endpoint (127.0.0.0/8, ::1, localhost): %s. "+
+		"Remove it and grant the permission that reads the namespace flag", AzuriteAccount, why)
+}
+
+func loopbackURL(endpoint string) bool {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Hostname() == "" {
 		return false
@@ -277,15 +286,8 @@ func emulatorHost(endpoint string, extra []string) bool {
 	if h == "localhost" {
 		return true
 	}
-	if ip := net.ParseIP(h); ip != nil {
-		return ip.IsLoopback()
-	}
-	for _, e := range extra {
-		if strings.EqualFold(e, h) {
-			return true
-		}
-	}
-	return false
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func newUUID(o Options) (string, error) {

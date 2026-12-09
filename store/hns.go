@@ -21,3 +21,19 @@ import "errors"
 // does not). It is the only HNS failure the emulator knob may waive: a read
 // that failed (403, 5xx, network) never is.
 var ErrHNSFlagMissing = errors.New("the service answered without the hierarchical-namespace flag")
+
+// Identity is the account, shared key and endpoint of the client that actually
+// makes a store's requests. It is read from that client, never passed beside it.
+type Identity struct {
+	Account string
+	Key     string
+	// URL is the container (or service) URL the requests go to.
+	URL string
+}
+
+// EmulatorIdentifier is implemented by a store built from a shared key
+// credential. ok is false for every other way of authenticating (SAS, connection
+// string, Entra), which can never use an emulator knob.
+type EmulatorIdentifier interface {
+	EmulatorIdentity() (id Identity, ok bool)
+}

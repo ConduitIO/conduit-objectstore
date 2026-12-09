@@ -61,11 +61,13 @@ type Azure struct {
 	service   *service.Client // optional: needed to read protection
 	max       int64
 	hns       bool
+	identity  *store.Identity
 }
 
 var (
-	_ store.Store     = (*Azure)(nil)
-	_ store.Inspector = (*Azure)(nil)
+	_ store.Store              = (*Azure)(nil)
+	_ store.Inspector          = (*Azure)(nil)
+	_ store.EmulatorIdentifier = (*Azure)(nil)
 )
 
 // New returns the store of a container. svc may be nil when the credential
@@ -84,6 +86,39 @@ func New(c *container.Client, svc *service.Client, maxObject int64, hns bool) (*
 		return nil, fmt.Errorf("azurestore: object bound %d is above the single Put Blob limit of %d", maxObject, blockblob.MaxUploadBlobBytes)
 	}
 	return &Azure{container: c, service: svc, max: maxObject, hns: hns}, nil
+}
+
+// NewWithSharedKey builds the clients from a shared key credential and records
+// the account, key and URL they use, so that the emulator gate of the Open
+// checks reads the identity of the client that makes the requests.
+// containerURL is the container's URL, serviceURL the account's.
+func NewWithSharedKey(containerURL, serviceURL, account, key string, maxObject int64, hns bool) (*Azure, error) {
+	cred, err := container.NewSharedKeyCredential(account, key)
+	if err != nil {
+		return nil, err
+	}
+	cc, err := container.NewClientWithSharedKeyCredential(containerURL, cred, nil)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := service.NewClientWithSharedKeyCredential(serviceURL, cred, nil)
+	if err != nil {
+		return nil, err
+	}
+	a, err := New(cc, sc, maxObject, hns)
+	if err != nil {
+		return nil, err
+	}
+	a.identity = &store.Identity{Account: account, Key: key, URL: containerURL}
+	return a, nil
+}
+
+// EmulatorIdentity implements store.EmulatorIdentifier.
+func (a *Azure) EmulatorIdentity() (store.Identity, bool) {
+	if a.identity == nil {
+		return store.Identity{}, false
+	}
+	return *a.identity, true
 }
 
 // MaxObjectBytes implements store.Store.

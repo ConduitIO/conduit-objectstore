@@ -138,3 +138,20 @@ func TestHierarchicalNamespace(t *testing.T) {
 		})
 	}
 }
+
+// The emulator identity comes from the credential the client really uses.
+func TestNewWithSharedKey_RecordsTheIdentityOfItsClient(t *testing.T) {
+	a, err := NewWithSharedKey("http://127.0.0.1:10000/acct/c", "http://127.0.0.1:10000/acct", "acct", "a2V5", 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ok := a.EmulatorIdentity()
+	if !ok || id.Account != "acct" || id.Key != "a2V5" || id.URL != "http://127.0.0.1:10000/acct/c" {
+		t.Fatalf("identity = %+v ok=%v", id, ok)
+	}
+	cc, _ := container.NewClientWithNoCredential("http://127.0.0.1:10000/acct/c?sig=x", nil)
+	b, _ := New(cc, nil, 0, false)
+	if _, ok := b.EmulatorIdentity(); ok {
+		t.Fatal("a store not built from a shared key has no emulator identity")
+	}
+}
