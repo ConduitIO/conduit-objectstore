@@ -1,0 +1,183 @@
+{
+  "formats": {
+    "bytearray": {
+      "deterministic": true,
+      "ext": "bin",
+      "file": "bytearray.golden",
+      "mime": "application/octet-stream",
+      "records": 3
+    },
+    "bytearray-ext": {
+      "deterministic": true,
+      "ext": "dat",
+      "file": "bytearray-ext.golden",
+      "mime": "application/octet-stream",
+      "records": 3
+    },
+    "bytearray-gzip": {
+      "deterministic": true,
+      "ext": "bin.gz",
+      "file": "bytearray-gzip.golden",
+      "mime": "application/gzip",
+      "records": 3
+    },
+    "json": {
+      "deterministic": true,
+      "ext": "json",
+      "file": "json.golden",
+      "mime": "application/json",
+      "records": 5
+    },
+    "json-gzip": {
+      "deterministic": true,
+      "ext": "json.gz",
+      "file": "json-gzip.golden",
+      "mime": "application/gzip",
+      "records": 5
+    },
+    "parquet-default": {
+      "deterministic": true,
+      "ext": "parquet",
+      "file": "parquet-default.golden",
+      "mime": "application/octet-stream",
+      "records": 4
+    },
+    "parquet-none": {
+      "deterministic": true,
+      "ext": "parquet",
+      "file": "parquet-none.golden",
+      "mime": "application/octet-stream",
+      "records": 4
+    },
+    "parquet-snappy": {
+      "deterministic": true,
+      "ext": "parquet",
+      "file": "parquet-snappy.golden",
+      "mime": "application/octet-stream",
+      "records": 4
+    }
+  },
+  "partitioners": {
+    "daily-wall": {
+      "cfg": {
+        "Kind": "daily",
+        "Fields": null,
+        "PathFormat": "",
+        "Duration": 0,
+        "Timezone": "",
+        "TimestampExtractor": "wallclock",
+        "TimestampField": ""
+      },
+      "dirs": [
+        "orders/year=2023/month=11/day=14",
+        "users/year=2023/month=11/day=14",
+        "orders/year=2023/month=11/day=14",
+        "ERR",
+        "orders/year=2023/month=11/day=14"
+      ]
+    },
+    "default": {
+      "cfg": {
+        "Kind": "default",
+        "Fields": null,
+        "PathFormat": "",
+        "Duration": 0,
+        "Timezone": "",
+        "TimestampExtractor": "",
+        "TimestampField": ""
+      },
+      "dirs": [
+        "orders/partition=3",
+        "users/partition=7",
+        "orders/partition=1",
+        "ERR",
+        "orders/partition=0"
+      ]
+    },
+    "escape": [
+      "a/b -\u003e a%2Fb",
+      "a b -\u003e a b",
+      "ü -\u003e ü",
+      "x%y -\u003e x%25y",
+      ".. -\u003e %2E%2E",
+      ". -\u003e %2E",
+      "a=b -\u003e a%3Db",
+      "tab\t -\u003e tab%09",
+      "end. -\u003e end."
+    ],
+    "field": {
+      "cfg": {
+        "Kind": "field",
+        "Fields": [
+          "region"
+        ],
+        "PathFormat": "",
+        "Duration": 0,
+        "Timezone": "",
+        "TimestampExtractor": "",
+        "TimestampField": ""
+      },
+      "dirs": [
+        "ERR",
+        "users/region=us",
+        "ERR",
+        "ERR",
+        "orders/region=eu%2Fwest"
+      ]
+    },
+    "hourly-rec": {
+      "cfg": {
+        "Kind": "hourly",
+        "Fields": null,
+        "PathFormat": "",
+        "Duration": 0,
+        "Timezone": "",
+        "TimestampExtractor": "record",
+        "TimestampField": ""
+      },
+      "dirs": [
+        "orders/year=2023/month=11/day=14/hour=22",
+        "users/year=2023/month=11/day=14/hour=22",
+        "ERR",
+        "ERR",
+        "ERR"
+      ]
+    },
+    "time-custom": {
+      "cfg": {
+        "Kind": "time",
+        "Fields": null,
+        "PathFormat": "'y'=YYYY/'m'=MM/'d'=dd",
+        "Duration": 86400000000000,
+        "Timezone": "Europe/Berlin",
+        "TimestampExtractor": "wallclock",
+        "TimestampField": ""
+      },
+      "dirs": [
+        "orders/y=2023/m=11/d=14",
+        "users/y=2023/m=11/d=14",
+        "orders/y=2023/m=11/d=14",
+        "ERR",
+        "orders/y=2023/m=11/d=14"
+      ]
+    },
+    "time-field": {
+      "cfg": {
+        "Kind": "time",
+        "Fields": null,
+        "PathFormat": "'d'=YYYY-MM-dd",
+        "Duration": 3600000000000,
+        "Timezone": "",
+        "TimestampExtractor": "recordField",
+        "TimestampField": "ts"
+      },
+      "dirs": [
+        "ERR",
+        "users/d=2023-11-14",
+        "ERR",
+        "ERR",
+        "orders/d=2023-11-14"
+      ]
+    }
+  }
+}

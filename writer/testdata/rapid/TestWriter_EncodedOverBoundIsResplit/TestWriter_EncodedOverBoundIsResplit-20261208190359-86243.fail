@@ -1,0 +1,15 @@
+# 2026/12/08 19:03:59.159049 [TestWriter_EncodedOverBoundIsResplit] [rapid] draw size: 1
+# 2026/12/08 19:03:59.159108 [TestWriter_EncodedOverBoundIsResplit] [rapid] draw len: 1
+# 2026/12/08 19:03:59.159110 [TestWriter_EncodedOverBoundIsResplit] [rapid] draw bound: 120
+# 2026/12/08 19:03:59.159115 [TestWriter_EncodedOverBoundIsResplit] a body of 127 bytes reached the store, bound 120
+# 
+v0.4.8#143684078710653296
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0
+0x0

@@ -1,0 +1,4 @@
+confirmed-outcome-only
+encoded-size-bound-before-put
+key-rules-before-write
+stored-count-is-min-unstored-index
