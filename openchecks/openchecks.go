@@ -121,6 +121,12 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	}
 	fam := o.Family
 
+	// The emulator knob is checked before the store is touched: a real account
+	// that sets it is refused without a single request.
+	// guard: emulator-knob-gated tests=^TestRun_EmulatorKnobIsGated$
+	if err := checkEmulatorKnob(o); err != nil {
+		return res, err
+	}
 	exists, err := t.Exists(ctx)
 	if err != nil {
 		return res, fmt.Errorf("checking that the bucket exists: %w", err)
@@ -135,10 +141,6 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	// the protection check says or is waived: allowUnprotectedBucket is named
 	// for a different risk and must not reach this refusal (D10). A flag that
 	// cannot be read is a refusal, not "flat".
-	// guard: emulator-knob-gated tests=^TestRun_EmulatorKnobIsGated$
-	if err := checkEmulatorKnob(o); err != nil {
-		return res, err
-	}
 	hns, herr := t.HierarchicalNamespace(ctx)
 	// The knob waives only a successful read that omits the flag. A read that
 	// failed (403, 5xx, network) says nothing about the namespace and stays
