@@ -1,10 +1,16 @@
 azure-put-if-absent-not-overwrite
 azure-read-back-before-already-identical
 azure-single-put-bound
+bucket-missing-refused
 confirmed-outcome-only
 encoded-size-bound-before-put
 gcs-put-if-absent-not-overwrite
 gcs-read-back-before-already-identical
+hns-refused
 key-rules-before-write
+pin-identity-checked
+pin-uuid-checked
+protection-check-at-open
 schema-per-object
+store-pin-required
 stored-count-is-min-unstored-index

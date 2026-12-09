@@ -90,6 +90,23 @@ const (
 	// namespace cannot be read. It is not waived by allowUnprotectedBucket
 	// (D10). Config area.
 	HNSUnverifiable Code = "hns_unverifiable"
+	// BucketUnprotected: the bucket has no versioning, soft delete or
+	// retention, so a delete or overwrite of acknowledged data is not
+	// recoverable (case 13). Config area.
+	BucketUnprotected Code = "bucket_unprotected"
+	// BucketUnverifiable: the credentials cannot read the protection state, so
+	// the check cannot be evaluated. Config area.
+	BucketUnverifiable Code = "bucket_unverifiable"
+	// HNSUnsupported: the bucket or account has a hierarchical namespace,
+	// where conditional create is not shown to be honoured. Config area.
+	HNSUnsupported Code = "hns_unsupported"
+	// StoreUnpinned: no store.expectedPin is configured. Config area.
+	StoreUnpinned Code = "store_unpinned"
+	// PinUnreadable: the pin object cannot be read. Config area.
+	PinUnreadable Code = "pin_unreadable"
+	// AmbientCredentialsUnsupported: the configuration would use a credential
+	// or endpoint found in the process environment or on the host. Config area.
+	AmbientCredentialsUnsupported Code = "ambient_credentials_unsupported" //nolint:gosec // a code name, not a credential
 	// RecordTooLarge: one record's encoded object exceeds the store's bound
 	// on its own.
 	RecordTooLarge Code = "record_too_large"
@@ -98,6 +115,8 @@ const (
 // Error is an error with a stable code. Its message is
 // "<family>.destination.<code>: <msg>".
 type Error struct {
+	// Area is "destination" (the default) or "config".
+	Area   string
 	Family string
 	Code   Code
 	Msg    string
@@ -120,11 +139,24 @@ func Wrap(family string, c Code, err error, format string, args ...any) *Error {
 }
 
 // Prefix returns "<family>.destination.<code>".
-func (c Code) Prefix(family string) string {
+func (c Code) Prefix(family string) string { return c.prefix(family, "destination") }
+
+func (c Code) prefix(family, area string) string {
 	if family == "" {
 		family = DefaultFamily
 	}
-	return family + ".destination." + string(c)
+	if area == "" {
+		area = "destination"
+	}
+	return family + "." + area + "." + string(c)
+}
+
+// NewConfig returns an Error in the config area, "<family>.config.<code>", for
+// a refusal at Open that names a setting and its fix.
+func NewConfig(family string, c Code, format string, args ...any) *Error {
+	e := New(family, c, format, args...)
+	e.Area = "config"
+	return e
 }
 
 // DefaultFamily is used when a component is not given a family name.
@@ -132,7 +164,7 @@ const DefaultFamily = "objectstore"
 
 // Error returns "<family>.destination.<code>: <msg>: <cause>".
 func (e *Error) Error() string {
-	s := e.Code.Prefix(e.Family)
+	s := e.Code.prefix(e.Family, e.Area)
 	if e.Msg != "" {
 		s += ": " + e.Msg
 	}

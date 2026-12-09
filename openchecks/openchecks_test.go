@@ -1,0 +1,254 @@
+// Copyright © 2026 Meroxa, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package openchecks
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/conduitio/conduit-objectstore/codes"
+	"github.com/conduitio/conduit-objectstore/keys"
+	"github.com/conduitio/conduit-objectstore/store"
+)
+
+// fake is an in-memory Target. Every write gets a new identity, as a real
+// store assigns one per creation and per rewrite.
+type fake struct {
+	mu        sync.Mutex
+	missing   bool
+	prot      store.Protection
+	protErr   error
+	objects   map[string][]byte
+	identity  map[string]string
+	n         int
+	readError error
+}
+
+func newFake() *fake {
+	return &fake{prot: store.Protection{Versioning: true}, objects: map[string][]byte{}, identity: map[string]string{}}
+}
+
+func (f *fake) PutIfAbsent(_ context.Context, key string, body []byte, _ store.Options) (store.Outcome, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.objects[key]; ok {
+		return 0, codes.New("fam", codes.KeyExists, "exists")
+	}
+	f.put(key, body)
+	return store.Created, nil
+}
+
+func (f *fake) put(key string, body []byte) {
+	f.n++
+	f.objects[key] = append([]byte(nil), body...)
+	f.identity[key] = "g" + strconv.Itoa(f.n)
+}
+
+func (f *fake) MaxObjectBytes() int64 { return 1 << 20 }
+func (f *fake) Rules() keys.Rules     { return keys.GCS }
+func (f *fake) Exists(context.Context) (bool, error) {
+	return !f.missing, nil
+}
+
+func (f *fake) Protection(context.Context) (store.Protection, error) { return f.prot, f.protErr }
+
+func (f *fake) ReadObject(_ context.Context, key string) ([]byte, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.readError != nil {
+		return nil, "", f.readError
+	}
+	b, ok := f.objects[key]
+	if !ok {
+		return nil, "", store.ErrNotFound
+	}
+	return b, f.identity[key], nil
+}
+
+type warnings []string
+
+func (w *warnings) add(s string) { *w = append(*w, s) }
+
+func opts(w *warnings) Options {
+	return Options{Family: "fam", Prefix: "pre", Warn: w.add, NewUUID: func() (string, error) { return "uuid-1", nil }}
+}
+
+func wantCode(t *testing.T, err error, c codes.Code, wantPrefix string) {
+	t.Helper()
+	if !codes.Is(err, c) || !strings.HasPrefix(err.Error(), wantPrefix) {
+		t.Fatalf("err = %v, want %s (%s...)", err, c, wantPrefix)
+	}
+}
+
+func TestRun_BucketMissing(t *testing.T) {
+	f := newFake()
+	f.missing = true
+	o := opts(&warnings{})
+	o.AllowUnpinned, o.AllowUnprotectedBucket = true, true
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketMissing, "fam.destination.bucket_missing")
+}
+
+func TestRun_ProtectionRequired(t *testing.T) {
+	var w warnings
+	o := opts(&w)
+	o.AllowUnpinned = true
+
+	f := newFake()
+	f.prot = store.Protection{}
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketUnprotected, "fam.config.bucket_unprotected")
+
+	f.protErr = errors.New("403 forbidden")
+	_, err = Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketUnverifiable, "fam.config.bucket_unverifiable")
+
+	// The opt-in passes and warns every time.
+	o.AllowUnprotectedBucket = true
+	for range 2 {
+		if _, err := Run(context.Background(), f, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	for _, s := range w {
+		if strings.Contains(s, "allowUnprotectedBucket") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("the opt-in must warn on every Open, warned %d times", n)
+	}
+
+	for name, p := range map[string]store.Protection{"versioning": {Versioning: true}, "soft delete": {SoftDelete: true}, "retention": {Retention: true}} {
+		f := newFake()
+		f.prot = p
+		o := opts(&warnings{})
+		o.AllowUnpinned = true
+		if _, err := Run(context.Background(), f, o); err != nil {
+			t.Errorf("%s must satisfy the check: %v", name, err)
+		}
+	}
+}
+
+func TestRun_HNSRefused(t *testing.T) {
+	f := newFake()
+	f.prot = store.Protection{Versioning: true, HierarchicalNamespace: true}
+	o := opts(&warnings{})
+	o.AllowUnpinned, o.AllowUnprotectedBucket = true, true // no opt-in reaches HNS
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
+}
+
+func TestRun_PinRequired(t *testing.T) {
+	f := newFake()
+	var w warnings
+	o := opts(&w)
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.StoreUnpinned, "fam.config.store_unpinned")
+	o.AllowUnpinned = true
+	if _, err := Run(context.Background(), f, o); err != nil {
+		t.Fatal(err)
+	}
+	if len(w) != 1 || !strings.Contains(w[0], "allowUnpinned") {
+		t.Fatalf("the opt-in must warn: %v", w)
+	}
+}
+
+// createPin on the first run writes the pin, logs the value to set, and never
+// overwrites an existing one.
+func TestRun_CreatePinAndLaterOpen(t *testing.T) {
+	f := newFake()
+	var w warnings
+	o := opts(&w)
+	o.CreatePin = true
+	res, err := Run(context.Background(), f, o)
+	if err != nil || res.Pin == "" || !strings.HasPrefix(res.Pin, "uuid-1.") {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if len(w) != 1 || !strings.Contains(w[0], res.Pin) {
+		t.Fatalf("the logged value must be the one to set: %v", w)
+	}
+
+	// Later Open with the pin set: passes.
+	o2 := opts(&warnings{})
+	o2.ExpectedPin = res.Pin
+	if r2, err := Run(context.Background(), f, o2); err != nil || r2.Pin != res.Pin {
+		t.Fatalf("r=%+v err=%v", r2, err)
+	}
+
+	// createPin on a store that has a pin does not overwrite it, and without
+	// the expected pin it is refused.
+	o3 := opts(&warnings{})
+	o3.CreatePin = true
+	o3.NewUUID = func() (string, error) { return "uuid-2", nil }
+	_, err = Run(context.Background(), f, o3)
+	wantCode(t, err, codes.StoreUnpinned, "fam.config.store_unpinned")
+	if got := string(f.objects[PinKey("pre")]); got != "uuid-1" {
+		t.Fatalf("createPin overwrote the pin: %q", got)
+	}
+}
+
+// A bucket deleted and recreated has no pin object (case 3).
+func TestRun_PinObjectMissingIsBucketReplaced(t *testing.T) {
+	f := newFake()
+	o := opts(&warnings{})
+	o.ExpectedPin = "uuid-1.g1"
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketReplaced, "fam.destination.bucket_replaced")
+}
+
+// A pin with another UUID is another bucket's pin.
+func TestRun_PinUUID(t *testing.T) {
+	f := newFake()
+	f.put(PinKey("pre"), []byte("someone-else"))
+	o := opts(&warnings{})
+	o.ExpectedPin = "uuid-1." + f.identity[PinKey("pre")]
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketReplaced, "fam.destination.bucket_replaced")
+}
+
+// The pin's UUID matches and its identity differs: the objects were rewritten
+// (a copy-based restore), case 17.
+func TestRun_PinIdentity(t *testing.T) {
+	f := newFake()
+	o := opts(&warnings{})
+	o.CreatePin = true
+	res, err := Run(context.Background(), f, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.put(PinKey("pre"), []byte("uuid-1")) // restored: same content, new identity
+	o2 := opts(&warnings{})
+	o2.ExpectedPin = res.Pin
+	_, err = Run(context.Background(), f, o2)
+	wantCode(t, err, codes.StoreRestoredSuspected, "fam.destination.store_restored_suspected")
+	if !strings.Contains(err.Error(), "uuid-1.g") {
+		t.Fatalf("the error must name the value to set after an intended restore: %v", err)
+	}
+}
+
+func TestRun_PinUnreadable(t *testing.T) {
+	f := newFake()
+	f.readError = errors.New("403")
+	o := opts(&warnings{})
+	o.ExpectedPin = "uuid-1.g1"
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.PinUnreadable, "fam.config.pin_unreadable")
+}
