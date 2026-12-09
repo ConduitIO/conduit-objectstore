@@ -16,6 +16,7 @@ permissions:
   contents: read
 
 env:
+  # Full ConduitIO/conduit commit SHA (main at 2026-12-08); bump deliberately.
   GUARDMUT_REF: a62e3a1447b0b9bbd8bc97d665eb8a36ecdcdb9c
 
 jobs:
