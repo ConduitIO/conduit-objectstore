@@ -51,3 +51,16 @@ make test lint
 ```
 
 Every `// guard: <name> tests=<regexp>` marker is mutation-tested in CI: the named test must fail without the guard.
+
+## Stores and the conformance suite
+
+| Package | Store | Commit point |
+| --- | --- | --- |
+| `gocloudstore` | GCS over `gocloud.dev/blob` | `Writer.Close` with `DoesNotExist` (a multi-chunk resumable upload is not an object until it returns) |
+| `azurestore` | Azure Blob over native `azblob` | one `Put Blob` with `If-None-Match: *` and the request MD5; bounded to 200 MiB so the block-list path is never used |
+
+An existing object under the key is the writer's own earlier attempt (its response was lost) only when its size and a
+checksum the service computed equal the body's: `AlreadyIdentical`. Anything else is `key_exists`; a read-back failure
+is an error. `conformance.Run` is the suite every store passes; the emulator tests need
+`OBJECTSTORE_GCS_ENDPOINT` (fake-gcs-server) and `OBJECTSTORE_AZURITE_ENDPOINT` (Azurite) and skip without them.
+Emulators are the protocol oracle only; a green run is not evidence about the real services.

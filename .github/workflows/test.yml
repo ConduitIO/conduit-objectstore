@@ -16,7 +16,14 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: 'go.mod'
-      - name: Test (race detector, properties at RAPID_CHECKS=100)
+      - name: Start the emulators (fake-gcs-server, Azurite)
+        run: |
+          docker run -d --name fakegcs -p 4443:4443 fsouza/fake-gcs-server:1.52.2 -scheme http -port 4443 -public-host localhost:4443 -external-url http://localhost:4443
+          docker run -d --name azurite -p 10000:10000 mcr.microsoft.com/azure-storage/azurite:3.35.0 azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --skipApiVersionCheck --loose
+          for i in $(seq 1 30); do curl -sf localhost:4443/storage/v1/b >/dev/null && break; sleep 1; done
+          echo "OBJECTSTORE_GCS_ENDPOINT=http://localhost:4443/storage/v1/" >> "$GITHUB_ENV"
+          echo "OBJECTSTORE_AZURITE_ENDPOINT=http://127.0.0.1:10000" >> "$GITHUB_ENV"
+      - name: Test (race detector, emulators, properties at RAPID_CHECKS=100)
         run: make test GOTEST_FLAGS="-count=1"
       - name: go.mod is tidy
         run: |

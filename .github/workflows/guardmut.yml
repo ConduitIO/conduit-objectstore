@@ -43,6 +43,13 @@ jobs:
           removed=$(comm -23 <(show .github/guardmut-guards.txt | names) <(names < .github/guardmut-guards.txt) || true)
           if [ -n "$added" ]; then echo "::error::baseline gained entries: $added"; exit 1; fi
           if [ -n "$removed" ]; then echo "::error::guard list lost entries: $removed (needs a guardmut-removed: line in the PR body and a maintainer decision)"; exit 1; fi
+      - name: Start the emulators (fake-gcs-server, Azurite)
+        run: |
+          docker run -d --name fakegcs -p 4443:4443 fsouza/fake-gcs-server:1.52.2 -scheme http -port 4443 -public-host localhost:4443 -external-url http://localhost:4443
+          docker run -d --name azurite -p 10000:10000 mcr.microsoft.com/azure-storage/azurite:3.35.0 azurite-blob --blobHost 0.0.0.0 --blobPort 10000 --skipApiVersionCheck --loose
+          for i in $(seq 1 30); do curl -sf localhost:4443/storage/v1/b >/dev/null && break; sleep 1; done
+          echo "OBJECTSTORE_GCS_ENDPOINT=http://localhost:4443/storage/v1/" >> "$GITHUB_ENV"
+          echo "OBJECTSTORE_AZURITE_ENDPOINT=http://127.0.0.1:10000" >> "$GITHUB_ENV"
       - name: Build guardmut from ConduitIO/conduit at a pinned commit
         run: |
           git clone --filter=blob:none --no-checkout https://github.com/ConduitIO/conduit.git "$RUNNER_TEMP/conduit"
@@ -50,6 +57,6 @@ jobs:
           (cd "$RUNNER_TEMP/conduit/tools" && go build -o "$RUNNER_TEMP/guardmut" ./guardmut)
       - name: Remove each marked guard and run its tests
         run: |
-          "$RUNNER_TEMP/guardmut" -root . -dirs writer,format \
+          "$RUNNER_TEMP/guardmut" -root . -dirs writer,format,gocloudstore,azurestore \
             -baseline .github/guardmut-baseline.txt -guards .github/guardmut-guards.txt \
             -parallel 2 -timeout 10m -summary "$GITHUB_STEP_SUMMARY"

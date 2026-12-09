@@ -66,6 +66,15 @@ const (
 	SchemaViolation Code = "schema_violation"
 	// ReservedColumn: a payload field name starts with _conduit_.
 	ReservedColumn Code = "reserved_column"
+	// BucketMissing: the bucket or container does not exist. Connectors never
+	// create it.
+	BucketMissing Code = "bucket_missing"
+	// BucketReplaced: the store pin is missing or its UUID differs, so the
+	// bucket or container is not the one the pipeline wrote to (case 3).
+	BucketReplaced Code = "bucket_replaced"
+	// StoreRestoredSuspected: the pin's UUID matches but its object identity
+	// differs, so the objects were rewritten (a copy-based restore, case 17).
+	StoreRestoredSuspected Code = "store_restored_suspected"
 	// RecordTooLarge: one record's encoded object exceeds the store's bound
 	// on its own.
 	RecordTooLarge Code = "record_too_large"
