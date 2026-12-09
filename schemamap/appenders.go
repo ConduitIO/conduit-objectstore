@@ -108,7 +108,7 @@ func (w *walker) primitive(t *avro.PrimitiveSchema, path string) (node, error) {
 				if d < 0 || d >= 24*time.Hour || d%time.Millisecond != 0 {
 					return w.violation(path, "%s is not a whole number of milliseconds within one day", d)
 				}
-				b.(*array.Time32Builder).Append(arrow.Time32(d / time.Millisecond)) //nolint:gosec // d is within one day, checked above
+				b.(*array.Time32Builder).Append(arrow.Time32(d / time.Millisecond))
 				return nil
 			})}, nil
 		}
@@ -268,7 +268,7 @@ func (w *walker) decimal(p, s int, path string) (node, error) {
 		return n, nil
 	}
 	if p <= 38 {
-		return node{typ: &arrow.Decimal128Type{Precision: int32(p), Scale: int32(s)}, app: appenderFunc(func(b builder, v any) error { //nolint:gosec // p <= 76, s <= p
+		return node{typ: &arrow.Decimal128Type{Precision: int32(p), Scale: int32(s)}, app: appenderFunc(func(b builder, v any) error {
 			n, err := unscaled(v)
 			if err != nil {
 				return err
@@ -277,7 +277,7 @@ func (w *walker) decimal(p, s int, path string) (node, error) {
 			return nil
 		})}, nil
 	}
-	return node{typ: &arrow.Decimal256Type{Precision: int32(p), Scale: int32(s)}, app: appenderFunc(func(b builder, v any) error { //nolint:gosec // p <= 76, s <= p
+	return node{typ: &arrow.Decimal256Type{Precision: int32(p), Scale: int32(s)}, app: appenderFunc(func(b builder, v any) error {
 		n, err := unscaled(v)
 		if err != nil {
 			return err
@@ -386,7 +386,7 @@ func asInt(v any) (int64, bool) {
 		if uint64(n) > math.MaxInt64 {
 			return 0, false
 		}
-		return int64(n), true //nolint:gosec // bounded above
+		return int64(n), true
 	case uint64:
 		if n > math.MaxInt64 {
 			return 0, false
