@@ -86,6 +86,8 @@ const (
 	// StoreError: an answer the connector does not recognise. Unknown is never
 	// treated as success. Not retryable.
 	StoreError Code = "store_error"
+	// PinMalformed: store.expectedPin is not "<uuid>.<identity>". Config area.
+	PinMalformed Code = "pin_malformed"
 	// HNSUnverifiable: whether the bucket or account has a hierarchical
 	// namespace cannot be read. It is not waived by allowUnprotectedBucket
 	// (D10). Config area.

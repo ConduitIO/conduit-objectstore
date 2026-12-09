@@ -38,6 +38,8 @@ type fake struct {
 	identity  map[string]string
 	n         int
 	readError error
+	hns       bool
+	hnsErr    error
 }
 
 func newFake() *fake {
@@ -66,6 +68,7 @@ func (f *fake) Exists(context.Context) (bool, error) {
 	return !f.missing, nil
 }
 
+func (f *fake) HierarchicalNamespace(context.Context) (bool, error)  { return f.hns, f.hnsErr }
 func (f *fake) Protection(context.Context) (store.Protection, error) { return f.prot, f.protErr }
 
 func (f *fake) ReadObject(_ context.Context, key string) ([]byte, string, error) {
@@ -149,11 +152,71 @@ func TestRun_ProtectionRequired(t *testing.T) {
 
 func TestRun_HNSRefused(t *testing.T) {
 	f := newFake()
-	f.prot = store.Protection{Versioning: true, HierarchicalNamespace: true}
+	f.hns = true
 	o := opts(&warnings{})
 	o.AllowUnpinned, o.AllowUnprotectedBucket = true, true // no opt-in reaches HNS
 	_, err := Run(context.Background(), f, o)
 	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
+	o.AssumeFlatNamespace = true // and neither does the emulator knob
+	_, err = Run(context.Background(), f, o)
+	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
+}
+
+// The namespace type that cannot be read is its own refusal, and
+// allowUnprotectedBucket does not waive it (D10), including when the protection
+// read fails too (a container SAS cannot read service properties).
+func TestRun_HNSUnverifiable(t *testing.T) {
+	f := newFake()
+	f.hnsErr = errors.New("403 AuthorizationFailure")
+	f.protErr = errors.New("403 AuthorizationFailure")
+	o := opts(&warnings{})
+	o.AllowUnpinned, o.AllowUnprotectedBucket = true, true
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.HNSUnverifiable, "fam.config.hns_unverifiable")
+
+	// Protection readable, namespace not: still refused.
+	f.protErr = nil
+	_, err = Run(context.Background(), f, o)
+	wantCode(t, err, codes.HNSUnverifiable, "fam.config.hns_unverifiable")
+
+	// The emulator knob is separate, loud, and warns on every Open.
+	var w warnings
+	o2 := opts(&w)
+	o2.AllowUnpinned, o2.AllowUnprotectedBucket, o2.AssumeFlatNamespace = true, true, true
+	f.protErr = errors.New("403")
+	if _, err := Run(context.Background(), f, o2); err != nil {
+		t.Fatalf("the emulator knob must open: %v", err)
+	}
+	found := false
+	for _, m := range w {
+		found = found || strings.Contains(m, "assumeFlatNamespace")
+	}
+	if !found {
+		t.Fatalf("the knob must warn: %v", w)
+	}
+}
+
+// createPin left on with an expected pin must not defeat case 3: a deleted and
+// recreated, empty bucket has no pin and is refused, and no new pin is written.
+func TestRun_CreatePinDoesNotHideARecreatedBucket(t *testing.T) {
+	f := newFake() // a fresh, empty bucket
+	o := opts(&warnings{})
+	o.CreatePin = true
+	o.ExpectedPin = "uuid-1.g7"
+	_, err := Run(context.Background(), f, o)
+	wantCode(t, err, codes.BucketReplaced, "fam.destination.bucket_replaced")
+	if _, ok := f.objects[PinKey("pre")]; ok {
+		t.Fatal("createPin wrote a pin into a bucket that failed the comparison")
+	}
+}
+
+func TestRun_PinMalformed(t *testing.T) {
+	for _, bad := range []string{"nodot", "uuid.", ".identity"} {
+		o := opts(&warnings{})
+		o.ExpectedPin = bad
+		_, err := Run(context.Background(), newFake(), o)
+		wantCode(t, err, codes.PinMalformed, "fam.config.pin_malformed")
+	}
 }
 
 func TestRun_PinRequired(t *testing.T) {

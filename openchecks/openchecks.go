@@ -17,8 +17,9 @@
 // first write:
 //
 //   - the bucket exists (it is never created);
-//   - it is not a hierarchical-namespace bucket (no evidence that conditional
-//     create is honoured there);
+//   - it is not a hierarchical-namespace bucket, and the namespace type can be
+//     read (no evidence that conditional create is honoured there; no opt-in
+//     waives it);
 //   - deletion is recoverable (versioning, soft delete or retention), or the
 //     operator opted out loudly;
 //   - it is the bucket the pipeline wrote to: a pin object, created once by
@@ -73,6 +74,12 @@ type Options struct {
 	// AllowUnpinned runs without a pin (loud opt-in): cases 3 and 17 then have
 	// no detector.
 	AllowUnpinned bool
+	// AssumeFlatNamespace runs although the namespace type cannot be read. It
+	// exists for emulators, which do not report it; it is not an opt-out of
+	// the hierarchical-namespace refusal (a bucket that says it has one is
+	// still refused) and it logs a warning on every Open. A connector must
+	// offer it only with a custom endpoint.
+	AssumeFlatNamespace bool
 	// Warn logs a warning; each opt-in logs through it on every Open.
 	Warn func(msg string)
 	// NewUUID returns a random UUID; default crypto/rand.
@@ -108,6 +115,24 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 		return res, codes.New(fam, codes.BucketMissing, "the bucket does not exist; the connector never creates it. Create it (with versioning or soft delete) or fix the bucket setting")
 	}
 
+	// The namespace type is read on its own, before protection and whatever
+	// the protection check says or is waived: allowUnprotectedBucket is named
+	// for a different risk and must not reach this refusal (D10). A flag that
+	// cannot be read is a refusal, not "flat".
+	hns, herr := t.HierarchicalNamespace(ctx)
+	// guard: hns-unverifiable-refused tests=^TestRun_HNSUnverifiable$
+	if herr != nil && !o.AssumeFlatNamespace {
+		return res, codes.NewConfig(fam, codes.HNSUnverifiable, "whether the bucket has a hierarchical namespace cannot be read (%v), and a conditional create is not shown to be honoured there, so the connector cannot write safely. "+
+			"Grant the permission that reads it. (allowUnprotectedBucket does not waive this check.)", herr)
+	}
+	if herr != nil {
+		warn("store.assumeFlatNamespace is set: the namespace type is not verified; for emulators only")
+	}
+	// guard: hns-refused tests=^TestRun_HNSRefused$
+	if herr == nil && hns {
+		return res, codes.NewConfig(fam, codes.HNSUnsupported, "the bucket has a hierarchical namespace, where there is no evidence that a conditional create is honoured, so the connector cannot write safely; use a bucket without it")
+	}
+
 	prot, perr := t.Protection(ctx)
 	res.Protection = prot
 	// Invariant 6 and 1: a bucket whose protection cannot be read, or that has
@@ -119,20 +144,25 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 		case o.AllowUnprotectedBucket:
 			warn("allowUnprotectedBucket is set: a delete or overwrite of acknowledged objects is not recoverable from this bucket")
 		case perr != nil:
-			return res, codes.NewConfig(fam, codes.BucketUnverifiable, "the bucket's protection (versioning, soft delete, retention) cannot be read with these credentials (%v). "+
+			return res, codes.NewConfig(fam, codes.BucketUnverifiable, "the bucket's protection cannot be shown with these credentials (%v). "+
 				"Grant the permission that reads it, or set allowUnprotectedBucket: true to run without the check", perr)
 		default:
 			return res, codes.NewConfig(fam, codes.BucketUnprotected, "the bucket has no versioning, soft delete or retention policy, so a deleted or overwritten object cannot be recovered. "+
 				"Enable one of them, or set allowUnprotectedBucket: true to accept the risk")
 		}
 	}
-	// guard: hns-refused tests=^TestRun_HNSRefused$
-	if prot.HierarchicalNamespace {
-		return res, codes.NewConfig(fam, codes.HNSUnsupported, "the bucket has a hierarchical namespace, where there is no evidence that a conditional create is honoured, so the connector cannot write safely; use a bucket without it")
-	}
 
 	pk := PinKey(o.Prefix)
-	if o.CreatePin {
+	// createPin is for the first run. With an expected pin the store is
+	// compared with it and never given a new one: a recreated, empty bucket
+	// must fail as bucket_replaced, not receive a fresh pin that matches
+	// nothing (case 3).
+	createPin := o.CreatePin
+	// guard: expected-pin-beats-create tests=^TestRun_CreatePinDoesNotHideARecreatedBucket$
+	if o.ExpectedPin != "" {
+		createPin = false
+	}
+	if createPin {
 		uuid, err := newUUID(o)
 		if err != nil {
 			return res, err
@@ -164,6 +194,10 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 		return res, nil
 	}
 
+	wantUUID, wantID, ok := strings.Cut(o.ExpectedPin, ".")
+	if !ok || wantUUID == "" || wantID == "" {
+		return res, codes.NewConfig(fam, codes.PinMalformed, "store.expectedPin %q is not <uuid>.<identity>; copy the value logged by the first run with store.createPin", o.ExpectedPin)
+	}
 	body, id, err := t.ReadObject(ctx, pk)
 	if errors.Is(err, store.ErrNotFound) {
 		return res, codes.New(fam, codes.BucketReplaced, "the pin object %s does not exist, so this is not the bucket the pipeline wrote to (deleted and recreated?). "+
@@ -172,7 +206,6 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	if err != nil {
 		return res, codes.NewConfig(fam, codes.PinUnreadable, "the pin object %s cannot be read: %v", pk, err)
 	}
-	wantUUID, wantID, _ := strings.Cut(o.ExpectedPin, ".")
 	// guard: pin-uuid-checked tests=^TestRun_PinUUID$
 	if strings.TrimSpace(string(body)) != wantUUID {
 		return res, codes.New(fam, codes.BucketReplaced, "the pin object %s holds a different UUID than store.expectedPin, so this is not the bucket the pipeline wrote to", pk)

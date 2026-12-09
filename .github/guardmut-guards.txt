@@ -4,9 +4,11 @@ azure-single-put-bound
 bucket-missing-refused
 confirmed-outcome-only
 encoded-size-bound-before-put
+expected-pin-beats-create
 gcs-put-if-absent-not-overwrite
 gcs-read-back-before-already-identical
 hns-refused
+hns-unverifiable-refused
 key-rules-before-write
 pin-identity-checked
 pin-uuid-checked
