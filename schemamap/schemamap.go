@@ -205,6 +205,11 @@ func (c *Converter) AppendBefore(b array.Builder, data map[string]any) error {
 			return codes.New(c.family, codes.SchemaViolation, "field %q is in the before image but not in the schema %s", k, c.name)
 		}
 	}
+	for _, f := range c.fields {
+		if f.required && data[f.name] == nil {
+			return codes.New(c.family, codes.SchemaViolation, "field %q is required by the schema %s and the before image has no value for it", f.name, c.name)
+		}
+	}
 	sb := b.(*array.StructBuilder)
 	sb.Append(true)
 	for i, f := range c.fields {
@@ -340,7 +345,7 @@ func (w *walker) mapOf(t *avro.MapSchema, path string) (node, error) {
 	if err != nil {
 		return node{}, err
 	}
-	mt := arrow.MapOf(arrow.BinaryTypes.String, v.typ)
+	mt := arrow.MapOfWithMetadata(arrow.BinaryTypes.String, arrow.Metadata{}, v.typ, v.meta)
 	mt.SetItemNullable(v.nullable)
 	return node{typ: mt, app: w.mapApp(v.app, path)}, nil
 }

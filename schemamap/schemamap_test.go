@@ -260,3 +260,68 @@ func TestAppendBefore(t *testing.T) {
 		t.Fatalf("unknown field in before: %v", err)
 	}
 }
+
+// TestLocalTimestamp_IgnoresTheProcessTimeZone is the regression test for a
+// silent shift (invariant 6): the Avro codec decodes local-timestamp-* into the
+// wall clock of time.Local, and the column must hold that wall clock, not the
+// instant. Under America/Los_Angeles, 10:00 was stored as 18:00.
+func TestLocalTimestamp_IgnoresTheProcessTimeZone(t *testing.T) {
+	la, err := time.LoadLocation("America/Los_Angeles")
+	if err != nil {
+		t.Skip("no tzdata")
+	}
+	old := time.Local
+	time.Local = la
+	defer func() { time.Local = old }()
+
+	for _, unit := range []string{"millis", "micros", "nanos"} {
+		c := conv(t, `{"type":"long","logicalType":"local-timestamp-`+unit+`"}`)
+		wall := time.Date(2026, 12, 8, 10, 0, 0, 0, time.Local) // what the codec hands over
+		b := array.NewRecordBuilder(memory.DefaultAllocator, c.Arrow())
+		if err := c.AppendRow(b, map[string]any{"f": wall}); err != nil {
+			t.Fatal(err)
+		}
+		rec := b.NewRecordBatch()
+		got := int64(rec.Column(0).(*array.Timestamp).Value(0))
+		rec.Release()
+		b.Release()
+		want := map[string]int64{"millis": 1796724000000, "micros": 1796724000000000, "nanos": 1796724000000000000}[unit]
+		if got != want {
+			t.Errorf("local-timestamp-%s: stored %d, want %d (10:00 as if UTC); a difference of %d h is the zone leaking in", unit, got, want, (got-want)/map[string]int64{"millis": 3600000, "micros": 3600000000, "nanos": 3600000000000}[unit])
+		}
+	}
+	// A UTC timestamp is an instant and is not touched.
+	c := conv(t, `{"type":"long","logicalType":"timestamp-micros"}`)
+	inst := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).In(la)
+	b := array.NewRecordBuilder(memory.DefaultAllocator, c.Arrow())
+	defer b.Release()
+	if err := c.AppendRow(b, map[string]any{"f": inst}); err != nil {
+		t.Fatal(err)
+	}
+	rec := b.NewRecordBatch()
+	defer rec.Release()
+	if got := int64(rec.Column(0).(*array.Timestamp).Value(0)); got != 1796724000000000 {
+		t.Errorf("timestamp-micros stored %d", got)
+	}
+}
+
+func TestMapKeepsEnumSymbolsOfItsValues(t *testing.T) {
+	c := conv(t, `{"type":"map","values":{"type":"enum","name":"E","symbols":["A","B"]}}`)
+	mt := c.Arrow().Field(0).Type.(*arrow.MapType)
+	if i := mt.ItemField().Metadata.FindKey(MetaEnumSymbols); i < 0 {
+		t.Fatalf("the symbols of a map<string, enum> are lost: %v", mt.ItemField().Metadata)
+	}
+}
+
+func TestAppendBefore_RequiredFieldIsChecked(t *testing.T) {
+	c, err := Convert("fam", []byte(`{"type":"record","name":"R","fields":[{"name":"id","type":"long"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sch := arrow.NewSchema([]arrow.Field{{Name: "b", Type: c.BeforeType(), Nullable: true}}, nil)
+	b := array.NewRecordBuilder(memory.DefaultAllocator, sch)
+	defer b.Release()
+	if err := c.AppendBefore(b.Field(0), map[string]any{}); !codes.Is(err, codes.SchemaViolation) {
+		t.Fatalf("a before image without a required field must be refused: %v", err)
+	}
+}

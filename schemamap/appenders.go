@@ -32,6 +32,9 @@ import (
 	"github.com/iskorotkov/avro/v2"
 )
 
+// tzUTC is the time zone of Arrow timestamps that are instants.
+const tzUTC = "UTC"
+
 type builder = array.Builder
 
 type stringBuilder interface{ Append(string) }
@@ -144,14 +147,22 @@ func (w *walker) primitive(t *avro.PrimitiveSchema, path string) (node, error) {
 			case avro.TimestampNanos, avro.LocalTimestampNanos:
 				unit = arrow.Nanosecond
 			}
-			tz := "UTC"
+			tz, local := tzUTC, false
 			if lt == avro.LocalTimestampMillis || lt == avro.LocalTimestampMicros || lt == avro.LocalTimestampNanos {
-				tz = ""
+				tz, local = "", true
 			}
 			return node{typ: &arrow.TimestampType{Unit: unit, TimeZone: tz}, app: appenderFunc(func(b builder, v any) error {
 				x, ok := v.(time.Time)
 				if !ok {
 					return w.mismatch(path, "time.Time (timestamp)", v)
+				}
+				// Invariant 6: a local timestamp has no zone. The Avro codec
+				// decodes it into the wall clock of time.Local, so the instant
+				// differs by the process's zone; the value to store is the
+				// wall clock itself, read as UTC. Without this a pipeline
+				// under TZ=America/Los_Angeles wrote 10:00 as 18:00.
+				if local {
+					x = time.Date(x.Year(), x.Month(), x.Day(), x.Hour(), x.Minute(), x.Second(), x.Nanosecond(), time.UTC)
 				}
 				n, err := timestampValue(x, unit)
 				if err != nil {
