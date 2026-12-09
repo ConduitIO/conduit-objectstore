@@ -54,6 +54,18 @@ const (
 	// KeyInvalid: the object key violates the store's naming rules. The
 	// record fails; the key is never rewritten.
 	KeyInvalid Code = "key_invalid"
+	// SchemaMissing: format parquet with layout typed got a record without an
+	// attached schema. Never written as strings (invariant 6).
+	SchemaMissing Code = "schema_missing"
+	// SchemaUnsupported: the record's schema has a type the typed layout
+	// refuses (a union other than [null, T], a map with non-string keys, a
+	// recursive type, duration). No silent stringification.
+	SchemaUnsupported Code = "schema_unsupported"
+	// SchemaViolation: a value does not fit the declared type or a field is
+	// not in the schema. Never coerced, clamped or truncated (invariant 6).
+	SchemaViolation Code = "schema_violation"
+	// ReservedColumn: a payload field name starts with _conduit_.
+	ReservedColumn Code = "reserved_column"
 	// RecordTooLarge: one record's encoded object exceeds the store's bound
 	// on its own.
 	RecordTooLarge Code = "record_too_large"

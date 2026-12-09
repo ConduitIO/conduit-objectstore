@@ -50,6 +50,6 @@ jobs:
           (cd "$RUNNER_TEMP/conduit/tools" && go build -o "$RUNNER_TEMP/guardmut" ./guardmut)
       - name: Remove each marked guard and run its tests
         run: |
-          "$RUNNER_TEMP/guardmut" -root . -dirs writer \
+          "$RUNNER_TEMP/guardmut" -root . -dirs writer,format \
             -baseline .github/guardmut-baseline.txt -guards .github/guardmut-guards.txt \
             -parallel 2 -timeout 10m -summary "$GITHUB_STEP_SUMMARY"

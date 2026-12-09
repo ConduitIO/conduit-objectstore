@@ -37,7 +37,8 @@
 //  1. Check each record in batch order (format check, partitioner, key rules).
 //     The first record refused bounds the batch: records before it are
 //     written, it and everything after are not.
-//  2. Group records [0, limit) by directory, in first-appearance order.
+//  2. Group records [0, limit) by directory (and, for the typed layout, by
+//     schema), in first-appearance order.
 //  3. Split each group into objects at the rollover bounds.
 //  4. Encode each object. An encoded object above the store's bound is split
 //     in half and encoded again, recursively, until it fits or one record
@@ -221,10 +222,17 @@ func (w *Writer) plan(records []opencdc.Record) (limit int, groups []*group, sto
 			fail(err)
 			break
 		}
-		g, ok := byDir[dir]
+		// One schema per object (invariant 6): the typed layout groups by the
+		// record's schema as well as by directory.
+		gk, err := w.cfg.Encoder.GroupKey(r)
+		if err != nil {
+			fail(err)
+			break
+		}
+		g, ok := byDir[dir+"\x00"+gk]
 		if !ok {
 			g = &group{dir: dir}
-			byDir[dir] = g
+			byDir[dir+"\x00"+gk] = g
 			groups = append(groups, g)
 		}
 		g.idxs = append(g.idxs, i)
@@ -266,7 +274,11 @@ func (w *Writer) put(ctx context.Context, records []opencdc.Record, o object, ex
 	for j, i := range o.idxs {
 		recs[j] = records[i]
 	}
-	body, err := w.cfg.Encoder.MakeBytes(recs)
+	// The row columns of the typed layout carry the object's counter, so it is
+	// taken before encoding. A re-split discards the keys of the oversized
+	// pieces; counters need to be unique, not dense.
+	key, seq := w.cfg.Namer.Next(o.dir, ext)
+	body, err := w.cfg.Encoder.MakeObject(recs, format.ObjectMeta{Writer: w.cfg.Namer.ID(), Seq: seq, WrittenAt: w.now()})
 	if err != nil {
 		// The records were checked in plan, so a refusal here is a bug, and
 		// an encoding failure is not attributable to one record: nothing of
@@ -298,7 +310,6 @@ func (w *Writer) put(ctx context.Context, records []opencdc.Record, o object, ex
 		return w.put(ctx, records, object{dir: o.dir, idxs: o.idxs[mid:]}, ext, stored)
 	}
 
-	key, _ := w.cfg.Namer.Next(o.dir, ext)
 	if err := w.cfg.Store.Rules().Check(w.cfg.Family, key); err != nil {
 		return err // plan checked the widest key; unreachable unless a rule changed
 	}

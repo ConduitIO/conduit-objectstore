@@ -1,4 +1,5 @@
 confirmed-outcome-only
 encoded-size-bound-before-put
 key-rules-before-write
+schema-per-object
 stored-count-is-min-unstored-index
