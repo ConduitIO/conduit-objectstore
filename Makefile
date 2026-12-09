@@ -11,5 +11,5 @@ lint:
 # .github/workflows/guardmut.yml for the pinned commit).
 .PHONY: guardmut
 guardmut:
-	$(GUARDMUT) -root . -dirs writer,format,gocloudstore,azurestore -baseline .github/guardmut-baseline.txt \
+	$(GUARDMUT) -root . -dirs writer,format,gocloudstore,azurestore,openchecks -baseline .github/guardmut-baseline.txt \
 		-guards .github/guardmut-guards.txt -parallel 2 -timeout 10m
