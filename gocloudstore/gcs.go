@@ -120,7 +120,18 @@ func (g *GCS) result(ctx context.Context, key string, body []byte, err error) (s
 	if isPrecondition(err) {
 		return g.alreadyExists(ctx, key, body)
 	}
-	return 0, err
+	return 0, g.classify(err)
+}
+
+// classify gives a failure of the store a stable code. Unknown is never
+// success.
+func (g *GCS) classify(err error) error {
+	status := 0
+	var ge *googleapi.Error
+	if errors.As(err, &ge) {
+		status = ge.Code
+	}
+	return store.FromStatus(g.family, status, err)
 }
 
 func isPrecondition(err error) bool {
@@ -140,7 +151,7 @@ func isPrecondition(err error) bool {
 func (g *GCS) alreadyExists(ctx context.Context, key string, body []byte) (store.Outcome, error) {
 	attrs, err := g.client.Bucket(g.name).Object(key).Attrs(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("the object already exists and reading it back failed, so it cannot be shown to be this writer's own: %w", err)
+		return 0, g.classify(fmt.Errorf("the object already exists and reading it back failed, so it cannot be shown to be this writer's own: %w", err))
 	}
 	crc := crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
 	sum := md5.Sum(body) //nolint:gosec // see import
@@ -174,10 +185,16 @@ func (g *GCS) Protection(ctx context.Context) (store.Protection, error) {
 	if a.SoftDeletePolicy != nil && a.SoftDeletePolicy.RetentionDuration > 0 {
 		p.SoftDelete = true
 	}
-	if a.HierarchicalNamespace != nil && a.HierarchicalNamespace.Enabled {
-		p.HierarchicalNamespace = true
-	}
 	return p, nil
+}
+
+// HierarchicalNamespace implements store.Inspector.
+func (g *GCS) HierarchicalNamespace(ctx context.Context) (bool, error) {
+	a, err := g.client.Bucket(g.name).Attrs(ctx)
+	if err != nil {
+		return false, err
+	}
+	return a.HierarchicalNamespace != nil && a.HierarchicalNamespace.Enabled, nil
 }
 
 // ReadObject implements store.Inspector. The identity is the object's

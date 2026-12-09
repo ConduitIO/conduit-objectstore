@@ -78,9 +78,6 @@ type Protection struct {
 	// Retention: a retention policy or immutability policy prevents deletion
 	// for a period.
 	Retention bool
-	// HierarchicalNamespace: the bucket or account has a hierarchical
-	// namespace, where conditional create is not shown to be honoured.
-	HierarchicalNamespace bool
 }
 
 // Protected reports whether any deletion protection is in place.
@@ -91,8 +88,14 @@ func (p Protection) Protected() bool { return p.Versioning || p.SoftDelete || p.
 // assigned to it (GCS generation, Azure ETag). GCS and Azure implement it.
 type Inspector interface {
 	// Protection reads the store's deletion protection. An error means it
-	// cannot be evaluated (a scoped credential); callers fail closed.
+	// cannot be evaluated, or cannot be shown complete (a scoped credential, or
+	// a setting the SDK cannot read); callers fail closed.
 	Protection(ctx context.Context) (Protection, error)
+	// HierarchicalNamespace reports whether the bucket or account has a
+	// hierarchical namespace, where conditional create is not shown to be
+	// honoured. It is read apart from Protection on purpose: an error here
+	// (the flag cannot be read) must refuse Open whatever else is waived.
+	HierarchicalNamespace(ctx context.Context) (bool, error)
 	// Exists reports whether the bucket or container exists.
 	Exists(ctx context.Context) (bool, error)
 	// ReadObject returns the body and the identity of the object, or

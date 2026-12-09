@@ -125,7 +125,21 @@ func (a *Azure) PutIfAbsent(ctx context.Context, key string, body []byte, o stor
 	if isConflict(err) {
 		return a.alreadyExists(ctx, key, body, sum[:])
 	}
-	return 0, err
+	return 0, classify(err)
+}
+
+// classify gives a failure of the store a stable code. Unknown is never
+// success.
+func classify(err error) error {
+	status := 0
+	var re *azcore.ResponseError
+	if errors.As(err, &re) {
+		status = re.StatusCode
+	}
+	if bloberror.HasCode(err, bloberror.ContainerNotFound) {
+		status = http.StatusNotFound
+	}
+	return store.FromStatus(Family, status, err)
 }
 
 func conditionalCreate(o *blockblob.UploadOptions) {
@@ -156,7 +170,7 @@ func isConflict(err error) bool {
 func (a *Azure) alreadyExists(ctx context.Context, key string, body, sum []byte) (store.Outcome, error) {
 	props, err := a.container.NewBlobClient(key).GetProperties(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("the blob already exists and reading it back failed, so it cannot be shown to be this writer's own: %w", err)
+		return 0, classify(fmt.Errorf("the blob already exists and reading it back failed, so it cannot be shown to be this writer's own: %w", err))
 	}
 	size := int64(-1)
 	if props.ContentLength != nil {
@@ -179,41 +193,51 @@ func (a *Azure) Exists(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// Protection implements store.Inspector. It reads blob soft delete from the
-// service properties and the immutability policy from the container. The
-// azblob SDK does not expose blob versioning or container soft delete, so a
-// store protected only by those reads as unprotected here; the operator's
-// opt-in (allowUnprotectedBucket) is the way through, and a REST call for them
-// is a follow-up.
+// ErrProtectionUnverifiable is returned by Protection when the container's
+// deletion protection cannot be shown complete.
+var ErrProtectionUnverifiable = errors.New("deletion protection cannot be verified")
+
+// Protection implements store.Inspector.
+//
+// Blob soft delete does not count by itself. The design requires blob
+// versioning or blob soft delete AND container soft delete (or an immutability
+// policy): with blob soft delete alone, deleting the container deletes every
+// blob in it with no recovery. The azblob SDK reads blob soft delete (service
+// properties) and the container's immutability policy, but not blob versioning
+// and not container soft delete, which are management-plane settings. So only
+// an immutability policy can be shown here; anything else is an error and the
+// caller refuses Open unless the operator opts out (allowUnprotectedBucket).
 func (a *Azure) Protection(ctx context.Context) (store.Protection, error) {
 	var p store.Protection
 	if a.service == nil {
-		return p, errors.New("no service client: the credential cannot read service properties")
+		return p, fmt.Errorf("%w: no service client (the credential cannot read service properties)", ErrProtectionUnverifiable)
 	}
-	sp, err := a.service.GetProperties(ctx, nil)
-	if err != nil {
-		return p, err
-	}
-	if rp := sp.DeleteRetentionPolicy; rp != nil && rp.Enabled != nil && *rp.Enabled && rp.Days != nil && *rp.Days > 0 {
-		p.SoftDelete = true
+	if _, err := a.service.GetProperties(ctx, nil); err != nil {
+		return p, fmt.Errorf("%w: reading the service properties: %w", ErrProtectionUnverifiable, err)
 	}
 	cp, err := a.container.GetProperties(ctx, nil)
 	if err != nil {
-		return p, err
+		return p, fmt.Errorf("%w: reading the container properties: %w", ErrProtectionUnverifiable, err)
 	}
 	if (cp.HasImmutabilityPolicy != nil && *cp.HasImmutabilityPolicy) || (cp.IsImmutableStorageWithVersioningEnabled != nil && *cp.IsImmutableStorageWithVersioningEnabled) {
 		p.Retention = true
+		return p, nil
 	}
-	// Fail closed: a namespace type that cannot be read is not "flat".
+	return p, fmt.Errorf("%w: the container has no immutability policy, and container soft delete and blob versioning cannot be read with the Azure Blob data-plane API; "+
+		"blob soft delete alone does not protect a deleted container", ErrProtectionUnverifiable)
+}
+
+// HierarchicalNamespace implements store.Inspector from Get Account
+// Information. A response without the flag is an error, not "flat".
+func (a *Azure) HierarchicalNamespace(ctx context.Context) (bool, error) {
 	info, err := a.container.GetAccountInfo(ctx, nil)
 	if err != nil {
-		return p, fmt.Errorf("reading whether the account has a hierarchical namespace: %w", err)
+		return false, fmt.Errorf("reading whether the account has a hierarchical namespace: %w", err)
 	}
 	if info.IsHierarchicalNamespaceEnabled == nil {
-		return p, errors.New("the service did not say whether the account has a hierarchical namespace")
+		return false, errors.New("the service did not say whether the account has a hierarchical namespace")
 	}
-	p.HierarchicalNamespace = *info.IsHierarchicalNamespaceEnabled
-	return p, nil
+	return *info.IsHierarchicalNamespaceEnabled, nil
 }
 
 // ReadObject implements store.Inspector. The identity is the blob's ETag,

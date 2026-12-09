@@ -118,8 +118,13 @@ func TestAzure_ExistsAndProtection(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Exists = %v, %v", ok, err)
 	}
-	if _, err := s.Protection(context.Background()); err != nil {
-		t.Logf("Protection on the emulator: %v", err)
+	// Azurite has no immutability policy and reports no namespace flag: both
+	// are errors, never "protected" and never "flat".
+	if _, err := s.Protection(context.Background()); err == nil {
+		t.Fatal("Protection must not report a container without an immutability policy as protected")
+	}
+	if _, err := s.HierarchicalNamespace(context.Background()); err == nil {
+		t.Logf("this Azurite reports the namespace flag")
 	}
 }
 
