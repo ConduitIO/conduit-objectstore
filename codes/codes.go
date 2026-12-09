@@ -88,6 +88,10 @@ const (
 	StoreError Code = "store_error"
 	// PinMalformed: store.expectedPin is not "<uuid>.<identity>". Config area.
 	PinMalformed Code = "pin_malformed"
+	// EmulatorKnobRefused: an emulator-only setting was set for something that
+	// is not the Azurite development account on a loopback or allowed host.
+	// Config area.
+	EmulatorKnobRefused Code = "emulator_knob_refused"
 	// HNSUnverifiable: whether the bucket or account has a hierarchical
 	// namespace cannot be read. It is not waived by allowUnprotectedBucket
 	// (D10). Config area.

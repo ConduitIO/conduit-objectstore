@@ -158,6 +158,7 @@ func TestRun_HNSRefused(t *testing.T) {
 	_, err := Run(context.Background(), f, o)
 	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
 	o.AssumeFlatNamespace = true // and neither does the emulator knob
+	o.Account, o.Endpoint = AzuriteAccount, "http://localhost:10000/devstoreaccount1"
 	_, err = Run(context.Background(), f, o)
 	wantCode(t, err, codes.HNSUnsupported, "fam.config.hns_unsupported")
 }
@@ -183,6 +184,7 @@ func TestRun_HNSUnverifiable(t *testing.T) {
 	var w warnings
 	o2 := opts(&w)
 	o2.AllowUnpinned, o2.AllowUnprotectedBucket, o2.AssumeFlatNamespace = true, true, true
+	o2.Account, o2.Endpoint = AzuriteAccount, "http://127.0.0.1:10000/devstoreaccount1"
 	f.protErr = errors.New("403")
 	if _, err := Run(context.Background(), f, o2); err != nil {
 		t.Fatalf("the emulator knob must open: %v", err)
@@ -314,4 +316,42 @@ func TestRun_PinUnreadable(t *testing.T) {
 	o.ExpectedPin = "uuid-1.g1"
 	_, err := Run(context.Background(), f, o)
 	wantCode(t, err, codes.PinUnreadable, "fam.config.pin_unreadable")
+}
+
+// The emulator knob cannot be used for a real account: a real-looking account
+// behind a custom endpoint, with a SAS that cannot read the flag, is refused
+// even with every opt-in.
+func TestRun_EmulatorKnobIsGated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		account, endpoint string
+		extra             []string
+		ok                bool
+	}{
+		"azurite on 127.0.0.1":          {AzuriteAccount, "http://127.0.0.1:10000/devstoreaccount1", nil, true},
+		"azurite on localhost":          {AzuriteAccount, "http://localhost:10000/devstoreaccount1", nil, true},
+		"azurite on ::1":                {AzuriteAccount, "http://[::1]:10000/devstoreaccount1", nil, true},
+		"azurite on compose host":       {AzuriteAccount, "http://azurite:10000/devstoreaccount1", []string{"azurite"}, true},
+		"azurite on unlisted host":      {AzuriteAccount, "http://azurite:10000/devstoreaccount1", nil, false},
+		"real account, custom endpoint": {"contosolake", "https://contosolake.privatelink.blob.core.windows.net", nil, false},
+		"real account on loopback":      {"contosolake", "http://127.0.0.1:10000/contosolake", nil, false},
+		"azurite name, public host":     {AzuriteAccount, "https://example.com/devstoreaccount1", nil, false},
+		"no endpoint":                   {AzuriteAccount, "", nil, false},
+		"lookalike host":                {AzuriteAccount, "http://127.0.0.1.evil.example/devstoreaccount1", nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			f.hnsErr = errors.New("403")
+			o := opts(&warnings{})
+			o.AllowUnpinned, o.AllowUnprotectedBucket, o.AssumeFlatNamespace = true, true, true
+			o.Account, o.Endpoint, o.EmulatorHosts = tc.account, tc.endpoint, tc.extra
+			_, err := Run(context.Background(), f, o)
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("the emulator must open: %v", err)
+				}
+				return
+			}
+			wantCode(t, err, codes.EmulatorKnobRefused, "fam.config.emulator_knob_refused")
+		})
+	}
 }

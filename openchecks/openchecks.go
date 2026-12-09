@@ -42,6 +42,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"path"
 	"strings"
 
@@ -77,9 +79,19 @@ type Options struct {
 	// AssumeFlatNamespace runs although the namespace type cannot be read. It
 	// exists for emulators, which do not report it; it is not an opt-out of
 	// the hierarchical-namespace refusal (a bucket that says it has one is
-	// still refused) and it logs a warning on every Open. A connector must
-	// offer it only with a custom endpoint.
+	// still refused) and it logs a warning on every Open. It is honoured only
+	// for the Azurite development account (Account == "devstoreaccount1") on a
+	// loopback endpoint (127.0.0.0/8, ::1, localhost) or a host named in
+	// EmulatorHosts; anything else is refused with emulator_knob_refused, so a
+	// real account behind a custom endpoint can never use it.
 	AssumeFlatNamespace bool
+	// Account is the storage account name, for the emulator gate.
+	Account string
+	// Endpoint is the service endpoint URL, for the emulator gate.
+	Endpoint string
+	// EmulatorHosts are extra host names the gate accepts (a docker-compose
+	// service name in tests).
+	EmulatorHosts []string
 	// Warn logs a warning; each opt-in logs through it on every Open.
 	Warn func(msg string)
 	// NewUUID returns a random UUID; default crypto/rand.
@@ -119,6 +131,10 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	// the protection check says or is waived: allowUnprotectedBucket is named
 	// for a different risk and must not reach this refusal (D10). A flag that
 	// cannot be read is a refusal, not "flat".
+	// guard: emulator-knob-gated tests=^TestRun_EmulatorKnobIsGated$
+	if err := checkEmulatorKnob(o); err != nil {
+		return res, err
+	}
 	hns, herr := t.HierarchicalNamespace(ctx)
 	// guard: hns-unverifiable-refused tests=^TestRun_HNSUnverifiable$
 	if herr != nil && !o.AssumeFlatNamespace {
@@ -219,6 +235,42 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	}
 	res.Pin = o.ExpectedPin
 	return res, nil
+}
+
+// AzuriteAccount is the well-known development account of the Azurite emulator.
+const AzuriteAccount = "devstoreaccount1"
+
+// checkEmulatorKnob refuses AssumeFlatNamespace for anything but the Azurite
+// development account on a loopback or explicitly allowed host.
+func checkEmulatorKnob(o Options) error {
+	if !o.AssumeFlatNamespace {
+		return nil
+	}
+	if o.Account == AzuriteAccount && emulatorHost(o.Endpoint, o.EmulatorHosts) {
+		return nil
+	}
+	return codes.NewConfig(o.Family, codes.EmulatorKnobRefused, "store.assumeFlatNamespace is for emulators: it is honoured only for the account %q on a loopback endpoint (127.0.0.0/8, ::1, localhost), "+
+		"not for account %q at this endpoint. Remove it and grant the permission that reads the namespace flag", AzuriteAccount, o.Account)
+}
+
+func emulatorHost(endpoint string, extra []string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	for _, e := range extra {
+		if strings.EqualFold(e, h) {
+			return true
+		}
+	}
+	return false
 }
 
 func newUUID(o Options) (string, error) {
