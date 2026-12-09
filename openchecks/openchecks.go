@@ -87,6 +87,10 @@ type Options struct {
 	AssumeFlatNamespace bool
 	// Account is the storage account name, for the emulator gate.
 	Account string
+	// AccountKey is the shared key in use, for the emulator gate: the knob is
+	// honoured only with Azurite's well-known development key. It is never
+	// logged.
+	AccountKey string
 	// Endpoint is the service endpoint URL, for the emulator gate.
 	Endpoint string
 	// EmulatorHosts are extra host names the gate accepts (a docker-compose
@@ -137,11 +141,15 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 	}
 	hns, herr := t.HierarchicalNamespace(ctx)
 	// guard: hns-unverifiable-refused tests=^TestRun_HNSUnverifiable$
-	if herr != nil && !o.AssumeFlatNamespace {
+	// The knob waives only a successful read that omits the flag. A read that
+	// failed (403, 5xx, network) says nothing about the namespace and stays
+	// refused.
+	waived := o.AssumeFlatNamespace && errors.Is(herr, store.ErrHNSFlagMissing)
+	if herr != nil && !waived {
 		return res, codes.NewConfig(fam, codes.HNSUnverifiable, "whether the bucket has a hierarchical namespace cannot be read (%v), and a conditional create is not shown to be honoured there, so the connector cannot write safely. "+
 			"Grant the permission that reads it. (allowUnprotectedBucket does not waive this check.)", herr)
 	}
-	if herr != nil {
+	if herr != nil { // waived
 		warn("store.assumeFlatNamespace is set: the namespace type is not verified; for emulators only")
 	}
 	// guard: hns-refused tests=^TestRun_HNSRefused$
@@ -240,16 +248,21 @@ func Run(ctx context.Context, t Target, o Options) (Result, error) {
 // AzuriteAccount is the well-known development account of the Azurite emulator.
 const AzuriteAccount = "devstoreaccount1"
 
+// AzuriteKey is Azurite's well-known development account key (public in its
+// documentation). The emulator gate requires it, so the knob cannot be used
+// with any real account's key.
+const AzuriteKey = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+
 // checkEmulatorKnob refuses AssumeFlatNamespace for anything but the Azurite
 // development account on a loopback or explicitly allowed host.
 func checkEmulatorKnob(o Options) error {
 	if !o.AssumeFlatNamespace {
 		return nil
 	}
-	if o.Account == AzuriteAccount && emulatorHost(o.Endpoint, o.EmulatorHosts) {
+	if o.Account == AzuriteAccount && o.AccountKey == AzuriteKey && emulatorHost(o.Endpoint, o.EmulatorHosts) {
 		return nil
 	}
-	return codes.NewConfig(o.Family, codes.EmulatorKnobRefused, "store.assumeFlatNamespace is for emulators: it is honoured only for the account %q on a loopback endpoint (127.0.0.0/8, ::1, localhost), "+
+	return codes.NewConfig(o.Family, codes.EmulatorKnobRefused, "store.assumeFlatNamespace is for emulators: it is honoured only for the account %q with Azurite's development key on a loopback endpoint (127.0.0.0/8, ::1, localhost), "+
 		"not for account %q at this endpoint. Remove it and grant the permission that reads the namespace flag", AzuriteAccount, o.Account)
 }
 

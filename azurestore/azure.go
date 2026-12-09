@@ -235,7 +235,7 @@ func (a *Azure) HierarchicalNamespace(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("reading whether the account has a hierarchical namespace: %w", err)
 	}
 	if info.IsHierarchicalNamespaceEnabled == nil {
-		return false, errors.New("the service did not say whether the account has a hierarchical namespace")
+		return false, fmt.Errorf("the service did not say whether the account has a hierarchical namespace: %w", store.ErrHNSFlagMissing)
 	}
 	return *info.IsHierarchicalNamespaceEnabled, nil
 }
