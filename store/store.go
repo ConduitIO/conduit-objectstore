@@ -22,6 +22,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/conduitio/conduit-objectstore/keys"
 )
@@ -62,4 +63,42 @@ type Store interface {
 	MaxObjectBytes() int64
 	// Rules are the store's constraints on object keys.
 	Rules() keys.Rules
+}
+
+// ErrNotFound is returned by Inspector.ReadObject for an object that does not
+// exist.
+var ErrNotFound = errors.New("object not found")
+
+// Protection is what the store says about deletion protection, read at Open.
+type Protection struct {
+	// Versioning: object versions are kept.
+	Versioning bool
+	// SoftDelete: deleted objects are recoverable for a retention window.
+	SoftDelete bool
+	// Retention: a retention policy or immutability policy prevents deletion
+	// for a period.
+	Retention bool
+}
+
+// Protected reports whether any deletion protection is in place.
+func (p Protection) Protected() bool { return p.Versioning || p.SoftDelete || p.Retention }
+
+// Inspector is what the Open-time checks need from a Store beyond writing: the
+// protection state and a read of one small object with the identity the store
+// assigned to it (GCS generation, Azure ETag). GCS and Azure implement it.
+type Inspector interface {
+	// Protection reads the store's deletion protection. An error means it
+	// cannot be evaluated, or cannot be shown complete (a scoped credential, or
+	// a setting the SDK cannot read); callers fail closed.
+	Protection(ctx context.Context) (Protection, error)
+	// HierarchicalNamespace reports whether the bucket or account has a
+	// hierarchical namespace, where conditional create is not shown to be
+	// honoured. It is read apart from Protection on purpose: an error here
+	// (the flag cannot be read) must refuse Open whatever else is waived.
+	HierarchicalNamespace(ctx context.Context) (bool, error)
+	// Exists reports whether the bucket or container exists.
+	Exists(ctx context.Context) (bool, error)
+	// ReadObject returns the body and the identity of the object, or
+	// ErrNotFound. The identity changes whenever the object is rewritten.
+	ReadObject(ctx context.Context, key string) (body []byte, identity string, err error)
 }

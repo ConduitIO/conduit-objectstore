@@ -1,5 +1,10 @@
+azure-put-if-absent-not-overwrite
+azure-read-back-before-already-identical
+azure-single-put-bound
 confirmed-outcome-only
 encoded-size-bound-before-put
+gcs-put-if-absent-not-overwrite
+gcs-read-back-before-already-identical
 key-rules-before-write
 schema-per-object
 stored-count-is-min-unstored-index

@@ -66,6 +66,30 @@ const (
 	SchemaViolation Code = "schema_violation"
 	// ReservedColumn: a payload field name starts with _conduit_.
 	ReservedColumn Code = "reserved_column"
+	// BucketMissing: the bucket or container does not exist. Connectors never
+	// create it.
+	BucketMissing Code = "bucket_missing"
+	// BucketReplaced: the store pin is missing or its UUID differs, so the
+	// bucket or container is not the one the pipeline wrote to (case 3).
+	BucketReplaced Code = "bucket_replaced"
+	// StoreRestoredSuspected: the pin's UUID matches but its object identity
+	// differs, so the objects were rewritten (a copy-based restore, case 17).
+	StoreRestoredSuspected Code = "store_restored_suspected"
+	// StoreUnavailable: the store did not answer or answered with a server
+	// error or throttling (5xx, 429, timeout, connection lost). The write is not
+	// acknowledged; retrying is safe because every object has a unique key.
+	// Retryable.
+	StoreUnavailable Code = "store_unavailable"
+	// StoreDenied: the store refused the credentials or their permissions
+	// (401, 403). Not retryable until the credentials or permissions change.
+	StoreDenied Code = "store_denied"
+	// StoreError: an answer the connector does not recognise. Unknown is never
+	// treated as success. Not retryable.
+	StoreError Code = "store_error"
+	// HNSUnverifiable: whether the bucket or account has a hierarchical
+	// namespace cannot be read. It is not waived by allowUnprotectedBucket
+	// (D10). Config area.
+	HNSUnverifiable Code = "hns_unverifiable"
 	// RecordTooLarge: one record's encoded object exceeds the store's bound
 	// on its own.
 	RecordTooLarge Code = "record_too_large"
@@ -78,6 +102,9 @@ type Error struct {
 	Code   Code
 	Msg    string
 	Err    error
+	// Retry says the operation can be retried unchanged: the failure was
+	// transient and nothing was stored.
+	Retry bool
 }
 
 // New returns an Error. family "" means "objectstore".
@@ -139,6 +166,15 @@ func Is(err error, c Code) bool {
 		}
 	}
 	return false
+}
+
+// Retryable reports whether err carries a code that marks the failure as
+// transient (store_unavailable, conditional_conflict): the batch was not
+// acknowledged and can be written again. Every other error, and every error
+// without a code, is not retryable.
+func Retryable(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Retry
 }
 
 // CodeOf returns the code of the first *Error in err's chain.
