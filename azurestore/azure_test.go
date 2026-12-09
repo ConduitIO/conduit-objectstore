@@ -17,7 +17,7 @@ package azurestore_test
 import (
 	"bytes"
 	"context"
-	"crypto/md5" //nolint:gosec // compares against the service's MD5
+	"crypto/md5"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
