@@ -13,7 +13,7 @@ require (
 	github.com/matryer/is v1.4.1
 	github.com/xitongsys/parquet-go v1.6.2
 	github.com/xitongsys/parquet-go-source v0.0.0-20241021075129-b732d2ac9c9b
-	gocloud.dev v0.50.0
+	gocloud.dev v0.51.0
 	google.golang.org/api v0.319.0
 	pgregory.net/rapid v1.3.0
 )
