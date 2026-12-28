@@ -9,7 +9,7 @@ require (
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/conduitio/conduit-commons v0.14.0
 	github.com/google/uuid v1.6.0
-	github.com/iskorotkov/avro/v2 v2.35.1
+	github.com/iskorotkov/avro/v2 v2.36.0
 	github.com/matryer/is v1.4.1
 	github.com/xitongsys/parquet-go v1.6.2
 	github.com/xitongsys/parquet-go-source v0.0.0-20241021075129-b732d2ac9c9b
@@ -49,7 +49,7 @@ require (
 	github.com/google/wire v0.7.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.1 // indirect
-	github.com/klauspost/compress v1.20.3 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/pierrec/lz4/v4 v4.1.33 // indirect
